@@ -1,0 +1,16 @@
+# Dependencies
+node_modules/
+
+# Build output (attached via GitHub Release assets, not tracked in git)
+main.js
+*.js.map
+
+# Local environment & caches
+.DS_Store
+.env
+.env.*
+coverage/
+*.tsbuildinfo
+
+# Local Obsidian plugin runtime data
+data.json
