@@ -1,11 +1,20 @@
 import { Notice, Plugin, TFile } from "obsidian";
 import { AutoDetectFoldersModal } from "./modals/auto-detect-modal";
 import { CreateTaskModal } from "./modals/create-task-modal";
-import { createDefaultSettings, normalizeSettings } from "./settings/defaults";
+import {
+  createDefaultSettings,
+  normalizeSettings,
+  sanitizeRelativeFolder,
+} from "./settings/defaults";
 import { AgentHubSettingTab } from "./settings/settings-tab";
+import { removeFolderFromList } from "./services/task-filter";
 import { createSampleWorkspace } from "./services/vault-scanner";
 import { AgentHubView, VIEW_TYPE_AGENT_HUB } from "./views/board-view";
-import type { BoardViewMode, VaultAgentHubSettings } from "./types";
+import type {
+  BoardViewMode,
+  TaskScopeMode,
+  VaultAgentHubSettings,
+} from "./types";
 
 export default class VaultAgentHubPlugin extends Plugin {
   settings: VaultAgentHubSettings = createDefaultSettings();
@@ -17,7 +26,9 @@ export default class VaultAgentHubPlugin extends Plugin {
       return new AgentHubView(leaf, {
         getSettings: () => this.settings,
         updateTaskFolders: (folders) => this.updateTaskFolders(folders),
+        excludeFolder: (folder) => this.excludeFolder(folder),
         setDefaultViewMode: (mode) => this.setDefaultViewMode(mode),
+        setTaskScopeMode: (mode) => this.setTaskScopeMode(mode),
       });
     });
 
@@ -89,6 +100,38 @@ export default class VaultAgentHubPlugin extends Plugin {
     await this.saveData(this.settings);
   }
 
+  async setTaskScopeMode(mode: TaskScopeMode): Promise<void> {
+    this.settings.taskScopeMode = mode;
+    await this.saveData(this.settings);
+  }
+
+  async excludeFolder(folder: string): Promise<void> {
+    const cleaned = sanitizeRelativeFolder(folder);
+    if (!cleaned) {
+      return;
+    }
+    const nextTaskFolders = removeFolderFromList(
+      this.settings.taskFolders,
+      cleaned,
+    );
+    const removedDirectly =
+      nextTaskFolders.length < this.settings.taskFolders.length;
+    if (removedDirectly) {
+      this.settings.taskFolders = nextTaskFolders;
+    } else {
+      const lowered = cleaned.toLowerCase();
+      if (!this.settings.excludedFolderPatterns.includes(lowered)) {
+        this.settings.excludedFolderPatterns = [
+          ...this.settings.excludedFolderPatterns,
+          lowered,
+        ];
+      }
+      this.settings.ignoreDailyAndArchiveNotes = true;
+    }
+    await this.saveData(this.settings);
+    await this.refreshOpenBoards(false);
+  }
+
   async activateBoardView(): Promise<void> {
     const existingLeaves =
       this.app.workspace.getLeavesOfType(VIEW_TYPE_AGENT_HUB);
@@ -141,6 +184,7 @@ export default class VaultAgentHubPlugin extends Plugin {
         await this.activateBoardView();
         await this.refreshOpenBoards(true);
       },
+      this.settings.excludedFolderPatterns,
     ).open();
   }
 

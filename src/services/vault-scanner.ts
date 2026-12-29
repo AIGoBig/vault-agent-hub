@@ -1,5 +1,7 @@
 import { App, TFile, TFolder, normalizePath } from "obsidian";
+import { DEFAULT_EXCLUDED_FOLDER_PATTERNS } from "../settings/defaults";
 import {
+  buildHeadingMapForLines,
   parseCheckboxTaskLine,
   toggleCheckboxLineSafe,
 } from "./checkbox-tasks";
@@ -10,8 +12,10 @@ import {
 import {
   computeBoardCounts,
   extractOutputFromMetadata,
+  extractStringField,
   extractTaskFromMetadata,
   parseExternalAgentStatusJson,
+  parseTags,
   statusCategoryToFrontmatterValue,
 } from "./frontmatter-parser";
 import { computeHarnessFleet } from "./harness-registry";
@@ -20,10 +24,17 @@ import {
   sanitizeTaskFileName,
   yamlScalar,
 } from "./note-sanitizer";
+import {
+  hasExcludedTag,
+  hasNoteAgentSignal,
+  isDateNamedNote,
+  matchExcludedFolderPattern,
+} from "./task-filter";
 import type {
   AgentOutputItem,
   AgentTaskItem,
   BoardSnapshot,
+  CheckboxFilterMode,
   EffortLevel,
   ExternalAgentStatusSnapshot,
   FolderCandidate,
@@ -61,7 +72,15 @@ interface CheckboxCacheEntry {
   size: number;
   harnessKey: string;
   frontmatterKey: string;
+  filterMode: CheckboxFilterMode;
+  fileTagsKey: string;
+  rawCheckboxCount: number;
   tasks: AgentTaskItem[];
+}
+
+interface FolderNoiseFilterOptions {
+  ignoreDailyAndArchiveNotes: boolean;
+  excludedFolderPatterns: readonly string[];
 }
 
 const checkboxCacheByApp = new WeakMap<App, Map<string, CheckboxCacheEntry>>();
@@ -115,20 +134,37 @@ function collectMarkdownFilesInFolder(
   folder: TFolder,
   out: TFile[],
   limit: number,
+  noiseFilter: FolderNoiseFilterOptions,
 ): void {
   for (const child of folder.children) {
     if (out.length >= limit) {
       return;
     }
     if (child instanceof TFile) {
-      if (child.extension.toLowerCase() === "md") {
-        out.push(child);
+      if (child.extension.toLowerCase() !== "md") {
+        continue;
       }
+      if (
+        noiseFilter.ignoreDailyAndArchiveNotes &&
+        isDateNamedNote(child.basename)
+      ) {
+        continue;
+      }
+      out.push(child);
     } else if (child instanceof TFolder) {
       if (child.name.startsWith(".") || child.name === "node_modules") {
         continue;
       }
-      collectMarkdownFilesInFolder(child, out, limit);
+      if (
+        noiseFilter.ignoreDailyAndArchiveNotes &&
+        matchExcludedFolderPattern(
+          child.path,
+          noiseFilter.excludedFolderPatterns,
+        ) !== null
+      ) {
+        continue;
+      }
+      collectMarkdownFilesInFolder(child, out, limit, noiseFilter);
     }
   }
 }
@@ -136,6 +172,7 @@ function collectMarkdownFilesInFolder(
 function collectUniqueMarkdownFiles(
   app: App,
   folderPaths: readonly string[],
+  noiseFilter: FolderNoiseFilterOptions,
 ): { files: TFile[]; existingFolderCount: number } {
   const seenPaths = new Set<string>();
   const files: TFile[] = [];
@@ -152,13 +189,23 @@ function collectUniqueMarkdownFiles(
     }
     existingFolderCount += 1;
 
+    if (
+      noiseFilter.ignoreDailyAndArchiveNotes &&
+      matchExcludedFolderPattern(
+        normalized,
+        noiseFilter.excludedFolderPatterns,
+      ) !== null
+    ) {
+      continue;
+    }
+
     const remaining = MAX_SCAN_FILES_PER_SECTION - files.length;
     if (remaining <= 0) {
       continue;
     }
 
     const folderFiles: TFile[] = [];
-    collectMarkdownFilesInFolder(abstractFile, folderFiles, remaining);
+    collectMarkdownFilesInFolder(abstractFile, folderFiles, remaining, noiseFilter);
     for (const file of folderFiles) {
       if (!seenPaths.has(file.path)) {
         seenPaths.add(file.path);
@@ -271,12 +318,13 @@ async function extractCheckboxTasksFromFile(
   file: TFile,
   settings: VaultAgentHubSettings,
   frontmatter: Record<string, unknown> | undefined,
+  fileTags: readonly string[],
   harnessKey: string,
-): Promise<AgentTaskItem[]> {
+): Promise<{ tasks: AgentTaskItem[]; rawCheckboxCount: number }> {
   const cache = app.metadataCache.getFileCache(file);
   const listItems = cache?.listItems;
   if (!listItems || listItems.length === 0) {
-    return [];
+    return { tasks: [], rawCheckboxCount: 0 };
   }
 
   const taskLineNumbers: number[] = [];
@@ -289,10 +337,11 @@ async function extractCheckboxTasksFromFile(
     }
   }
   if (taskLineNumbers.length === 0) {
-    return [];
+    return { tasks: [], rawCheckboxCount: 0 };
   }
 
   const frontmatterKey = buildFrontmatterFallbackKey(frontmatter);
+  const fileTagsKey = fileTags.join(",");
   const fileCache = getCheckboxCache(app);
   const cached = fileCache.get(file.path);
   if (
@@ -300,13 +349,22 @@ async function extractCheckboxTasksFromFile(
     cached.mtime === file.stat.mtime &&
     cached.size === file.stat.size &&
     cached.harnessKey === harnessKey &&
-    cached.frontmatterKey === frontmatterKey
+    cached.frontmatterKey === frontmatterKey &&
+    cached.filterMode === settings.checkboxFilterMode &&
+    cached.fileTagsKey === fileTagsKey
   ) {
-    return cached.tasks;
+    return {
+      tasks: cached.tasks,
+      rawCheckboxCount: cached.rawCheckboxCount,
+    };
   }
 
   const content = await app.vault.cachedRead(file);
   const lines = content.split(/\r?\n/);
+  const headingMap =
+    settings.checkboxFilterMode === "agent-only"
+      ? buildHeadingMapForLines(lines)
+      : [];
   const fileMeta = toVaultFileMeta(file);
   const tasks: AgentTaskItem[] = [];
 
@@ -321,6 +379,11 @@ async function extractCheckboxTasksFromFile(
       fileMeta,
       settings.harnesses,
       frontmatter,
+      {
+        fileTags,
+        headingText: headingMap[lineNumber] ?? "",
+        filterMode: settings.checkboxFilterMode,
+      },
     );
     if (parsed) {
       tasks.push(parsed);
@@ -335,10 +398,13 @@ async function extractCheckboxTasksFromFile(
     size: file.stat.size,
     harnessKey,
     frontmatterKey,
+    filterMode: settings.checkboxFilterMode,
+    fileTagsKey,
+    rawCheckboxCount: taskLineNumbers.length,
     tasks,
   });
 
-  return tasks;
+  return { tasks, rawCheckboxCount: taskLineNumbers.length };
 }
 
 export async function scanVaultBoard(
@@ -347,8 +413,16 @@ export async function scanVaultBoard(
 ): Promise<BoardSnapshot> {
   const nowMs = Date.now();
   const harnessKey = buildHarnessCacheKey(settings.harnesses);
+  const noiseFilter: FolderNoiseFilterOptions = {
+    ignoreDailyAndArchiveNotes: settings.ignoreDailyAndArchiveNotes,
+    excludedFolderPatterns: settings.excludedFolderPatterns,
+  };
 
-  const taskScan = collectUniqueMarkdownFiles(app, settings.taskFolders);
+  const taskScan = collectUniqueMarkdownFiles(
+    app,
+    settings.taskFolders,
+    noiseFilter,
+  );
   const tasks: AgentTaskItem[] = [];
   const taskPathSet = new Set<string>();
   let totalCheckboxTasks = 0;
@@ -366,41 +440,76 @@ export async function scanVaultBoard(
     const batchResults = await Promise.all(
       batch.map(async (file) => {
         const frontmatter = getFrontmatterRecord(app, file);
+        const inlineTags = getInlineTags(app, file);
+        const noteTags = parseTags(
+          frontmatter?.tags ?? frontmatter?.tag,
+          inlineTags,
+        );
         const hasStatus = hasFrontmatterStatus(frontmatter);
+        const noteHasAgent = hasNoteAgentSignal(frontmatter, noteTags);
         let checkboxTasks: AgentTaskItem[] = [];
+        let rawCheckboxCount = 0;
         if (
           settings.includeCheckboxTasks &&
           totalCheckboxTasks < MAX_TOTAL_CHECKBOX_TASKS
         ) {
-          checkboxTasks = await extractCheckboxTasksFromFile(
+          const extracted = await extractCheckboxTasksFromFile(
             app,
             file,
             settings,
             frontmatter,
+            noteTags,
             harnessKey,
           );
+          checkboxTasks = extracted.tasks;
+          rawCheckboxCount = extracted.rawCheckboxCount;
         }
-        return { file, frontmatter, hasStatus, checkboxTasks };
+        return {
+          file,
+          frontmatter,
+          inlineTags,
+          noteTags,
+          hasStatus,
+          noteHasAgent,
+          checkboxTasks,
+          rawCheckboxCount,
+        };
       }),
     );
 
     for (const item of batchResults) {
+      if (
+        settings.excludedTags.length > 0 &&
+        hasExcludedTag(item.noteTags, settings.excludedTags)
+      ) {
+        continue;
+      }
+
       const remainingCheckboxBudget = Math.max(
         0,
         MAX_TOTAL_CHECKBOX_TASKS - totalCheckboxTasks,
       );
+      const visibleCheckboxes = item.checkboxTasks.filter(
+        (task) =>
+          settings.excludedTags.length === 0 ||
+          !hasExcludedTag(task.tags, settings.excludedTags),
+      );
       const cappedCheckboxes =
-        item.checkboxTasks.length > remainingCheckboxBudget
-          ? item.checkboxTasks.slice(0, remainingCheckboxBudget)
-          : item.checkboxTasks;
+        visibleCheckboxes.length > remainingCheckboxBudget
+          ? visibleCheckboxes.slice(0, remainingCheckboxBudget)
+          : visibleCheckboxes;
 
-      if (item.hasStatus || cappedCheckboxes.length === 0) {
+      const shouldIncludeAsNoteTask =
+        item.hasStatus ||
+        (item.rawCheckboxCount === 0 && item.noteHasAgent);
+
+      if (shouldIncludeAsNoteTask) {
         tasks.push(
           extractTaskFromMetadata(
             toVaultFileMeta(item.file),
             item.frontmatter,
             settings.statusMapping,
-            getInlineTags(app, item.file),
+            item.inlineTags,
             settings.harnesses,
           ),
         );
@@ -415,7 +524,11 @@ export async function scanVaultBoard(
     }
   }
 
-  const outputScan = collectUniqueMarkdownFiles(app, settings.outputFolders);
+  const outputScan = collectUniqueMarkdownFiles(
+    app,
+    settings.outputFolders,
+    noiseFilter,
+  );
   const allOutputs: AgentOutputItem[] = outputScan.files
     .filter((file) => !taskPathSet.has(file.path))
     .map((file) =>
@@ -425,6 +538,11 @@ export async function scanVaultBoard(
         getInlineTags(app, file),
         settings.harnesses,
       ),
+    )
+    .filter(
+      (output) =>
+        settings.excludedTags.length === 0 ||
+        !hasExcludedTag(output.tags, settings.excludedTags),
     )
     .sort((a, b) => b.mtimeMs - a.mtimeMs);
 
@@ -459,6 +577,7 @@ export async function scanVaultBoard(
 export function detectVaultFolderCandidates(
   app: App,
   selectedFolders: readonly string[],
+  excludedPatterns: readonly string[] = DEFAULT_EXCLUDED_FOLDER_PATTERNS,
 ): FolderCandidate[] {
   const markdownFiles = app.vault.getMarkdownFiles();
   const observations: FolderFileObservation[] = [];
@@ -469,7 +588,13 @@ export function detectVaultFolderCandidates(
       continue;
     }
     const cache = app.metadataCache.getFileCache(file);
-    const hasStatus = hasFrontmatterStatus(cache?.frontmatter);
+    const frontmatter = cache?.frontmatter;
+    const inlineTags = cache?.tags ? cache.tags.map((entry) => entry.tag) : [];
+    const tags = parseTags(frontmatter?.tags ?? frontmatter?.tag, inlineTags);
+    const hasStatus = hasFrontmatterStatus(frontmatter);
+    const hasAgentSignal = hasNoteAgentSignal(frontmatter, tags);
+    const title =
+      extractStringField(frontmatter, ["title", "name"]) || file.basename;
     let checkboxCount = 0;
     if (cache?.listItems) {
       for (const item of cache.listItems) {
@@ -480,12 +605,19 @@ export function detectVaultFolderCandidates(
     }
     observations.push({
       folder,
+      title,
+      basename: file.basename,
+      hasAgentSignal,
       hasStatusFrontmatter: hasStatus,
       checkboxTaskCount: checkboxCount,
     });
   }
 
-  return aggregateFolderCandidates(observations, selectedFolders);
+  return aggregateFolderCandidates(
+    observations,
+    selectedFolders,
+    excludedPatterns,
+  );
 }
 
 export async function updateTaskFrontmatterStatus(

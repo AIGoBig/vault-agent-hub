@@ -1,11 +1,55 @@
 import type {
   BoardViewMode,
+  CheckboxFilterMode,
   EffortLevel,
   HarnessProfile,
   StatusMappingConfig,
+  TaskScopeMode,
   TaskStatusCategory,
   VaultAgentHubSettings,
 } from "../types";
+
+export const DEFAULT_EXCLUDED_FOLDER_PATTERNS: readonly string[] = [
+  "daily",
+  "dailynote",
+  "dailynotes",
+  "journal",
+  "diary",
+  "archive",
+  "archived",
+  "backup",
+  "backups",
+  "snapshot",
+  "snapshots",
+  "template",
+  "templates",
+  "conversation",
+  "conversations",
+  "chat",
+  "chats",
+  "log",
+  "logs",
+  "inbox",
+  "trash",
+  "clippings",
+  "extras",
+  "日记",
+  "日志",
+  "归档",
+  "备份",
+  "快照",
+  "历史快照",
+  "模板",
+  "对话",
+  "聊天",
+];
+
+export const DEFAULT_EXCLUDED_TAGS: readonly string[] = [];
+
+export const DEFAULT_PLACEHOLDER_TASK_FOLDERS: readonly string[] = [
+  "Agents/Tasks",
+  "Tasks",
+];
 
 export const DEFAULT_STATUS_MAPPING: StatusMappingConfig = {
   todo: ["todo", "to-do", "open", "backlog", "queued", "pending", "new"],
@@ -137,6 +181,11 @@ export const DEFAULT_SETTINGS: VaultAgentHubSettings = {
   statusJsonPath: "Agents/agent-status.json",
   defaultViewMode: "board",
   includeCheckboxTasks: true,
+  checkboxFilterMode: "agent-only",
+  taskScopeMode: "all",
+  ignoreDailyAndArchiveNotes: true,
+  excludedFolderPatterns: [...DEFAULT_EXCLUDED_FOLDER_PATTERNS],
+  excludedTags: [...DEFAULT_EXCLUDED_TAGS],
   autoRefresh: true,
   refreshDebounceMs: 400,
   recentOutputsLimit: 12,
@@ -206,6 +255,40 @@ export function formatAliasList(aliases: readonly string[]): string {
   return aliases.join(", ");
 }
 
+export function parsePatternList(input: string): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const part of input.split(/[\n,]+/)) {
+    const cleaned = sanitizeRelativeFolder(part).toLowerCase();
+    if (cleaned.length > 0 && !seen.has(cleaned)) {
+      seen.add(cleaned);
+      result.push(cleaned);
+    }
+  }
+  return result;
+}
+
+export function formatPatternList(patterns: readonly string[]): string {
+  return patterns.join(", ");
+}
+
+export function parseTagList(input: string): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const part of input.split(/[\n,]+/)) {
+    const cleaned = part.trim().replace(/^#+/, "").trim().toLowerCase();
+    if (cleaned.length > 0 && !seen.has(cleaned)) {
+      seen.add(cleaned);
+      result.push(cleaned);
+    }
+  }
+  return result;
+}
+
+export function formatTagList(tags: readonly string[]): string {
+  return tags.join(", ");
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -261,6 +344,65 @@ function readViewMode(value: unknown, fallback: BoardViewMode): BoardViewMode {
     return value;
   }
   return fallback;
+}
+
+function readCheckboxFilterMode(
+  value: unknown,
+  fallback: CheckboxFilterMode,
+): CheckboxFilterMode {
+  if (value === "agent-only" || value === "all") {
+    return value;
+  }
+  return fallback;
+}
+
+function readTaskScopeMode(
+  value: unknown,
+  fallback: TaskScopeMode,
+): TaskScopeMode {
+  if (value === "agent-first" || value === "all") {
+    return value;
+  }
+  return fallback;
+}
+
+function readPatternArray(
+  value: unknown,
+  fallback: readonly string[],
+): string[] {
+  if (!Array.isArray(value)) {
+    return [...fallback];
+  }
+  const items: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of value) {
+    if (typeof entry === "string") {
+      const cleaned = sanitizeRelativeFolder(entry).toLowerCase();
+      if (cleaned.length > 0 && !seen.has(cleaned)) {
+        seen.add(cleaned);
+        items.push(cleaned);
+      }
+    }
+  }
+  return items;
+}
+
+function readTagArray(value: unknown, fallback: readonly string[]): string[] {
+  if (!Array.isArray(value)) {
+    return [...fallback];
+  }
+  const items: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of value) {
+    if (typeof entry === "string") {
+      const cleaned = entry.trim().replace(/^#+/, "").trim().toLowerCase();
+      if (cleaned.length > 0 && !seen.has(cleaned)) {
+        seen.add(cleaned);
+        items.push(cleaned);
+      }
+    }
+  }
+  return items;
 }
 
 function readHarnessArray(value: unknown): HarnessProfile[] {
@@ -351,6 +493,11 @@ export function createDefaultSettings(): VaultAgentHubSettings {
     statusJsonPath: DEFAULT_SETTINGS.statusJsonPath,
     defaultViewMode: DEFAULT_SETTINGS.defaultViewMode,
     includeCheckboxTasks: DEFAULT_SETTINGS.includeCheckboxTasks,
+    checkboxFilterMode: DEFAULT_SETTINGS.checkboxFilterMode,
+    taskScopeMode: DEFAULT_SETTINGS.taskScopeMode,
+    ignoreDailyAndArchiveNotes: DEFAULT_SETTINGS.ignoreDailyAndArchiveNotes,
+    excludedFolderPatterns: [...DEFAULT_EXCLUDED_FOLDER_PATTERNS],
+    excludedTags: [...DEFAULT_EXCLUDED_TAGS],
     autoRefresh: DEFAULT_SETTINGS.autoRefresh,
     refreshDebounceMs: DEFAULT_SETTINGS.refreshDebounceMs,
     recentOutputsLimit: DEFAULT_SETTINGS.recentOutputsLimit,
@@ -410,6 +557,29 @@ export function normalizeSettings(raw: unknown): VaultAgentHubSettings {
       typeof raw.includeCheckboxTasks === "boolean"
         ? raw.includeCheckboxTasks
         : defaults.includeCheckboxTasks,
+    checkboxFilterMode: readCheckboxFilterMode(
+      raw.checkboxFilterMode,
+      defaults.checkboxFilterMode,
+    ),
+    taskScopeMode: readTaskScopeMode(
+      raw.taskScopeMode,
+      defaults.taskScopeMode,
+    ),
+    ignoreDailyAndArchiveNotes:
+      typeof raw.ignoreDailyAndArchiveNotes === "boolean"
+        ? raw.ignoreDailyAndArchiveNotes
+        : defaults.ignoreDailyAndArchiveNotes,
+    excludedFolderPatterns:
+      raw.excludedFolderPatterns !== undefined
+        ? readPatternArray(
+            raw.excludedFolderPatterns,
+            defaults.excludedFolderPatterns,
+          )
+        : defaults.excludedFolderPatterns,
+    excludedTags:
+      raw.excludedTags !== undefined
+        ? readTagArray(raw.excludedTags, defaults.excludedTags)
+        : defaults.excludedTags,
     autoRefresh:
       typeof raw.autoRefresh === "boolean" ? raw.autoRefresh : defaults.autoRefresh,
     refreshDebounceMs: clampNumber(

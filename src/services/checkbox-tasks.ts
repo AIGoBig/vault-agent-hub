@@ -1,13 +1,23 @@
 import { DEFAULT_HARNESSES } from "../settings/defaults";
 import { normalizeEffort, resolveHarness } from "./harness-registry";
+import {
+  hasInlineAgentCheckboxSignal,
+  hasNoteAgentSignal,
+  isAgentHeading,
+} from "./task-filter";
 import type {
   AgentTaskItem,
+  CheckboxFilterMode,
   HarnessProfile,
   VaultFileMeta,
 } from "../types";
 
 const CHECKBOX_LINE_RE = /^(\s*(?:[-*+]|\d+\.)\s+\[)([ xX])(\]\s+)(.+)$/;
 const INLINE_TAG_RE = /(?:^|\s)#([A-Za-z0-9_/-]+)/g;
+const INLINE_HARNESS_FIELD_RE = /(?:^|\s)harness\s*:\s*([A-Za-z0-9_/-]+)/i;
+const INLINE_AGENT_FIELD_RE = /(?:^|\s)agent\s*:\s*([A-Za-z0-9_/-]+)/i;
+const ATX_HEADING_RE = /^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$/;
+const CODE_FENCE_RE = /^\s{0,3}(`{3,}|~{3,})/;
 const MAX_LINE_DRIFT_RADIUS = 25;
 
 export interface CheckboxToggleResult {
@@ -60,12 +70,70 @@ function matchesExpectedCheckboxBody(
   );
 }
 
+export function buildHeadingMapForLines(lines: readonly string[]): string[] {
+  const headings: string[] = new Array<string>(lines.length).fill("");
+  let currentHeading = "";
+  let inFence = false;
+  let fenceChar = "";
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    const fenceMatch = CODE_FENCE_RE.exec(line);
+    if (fenceMatch) {
+      const markerChar = fenceMatch[1].charAt(0);
+      if (!inFence) {
+        inFence = true;
+        fenceChar = markerChar;
+      } else if (markerChar === fenceChar) {
+        inFence = false;
+        fenceChar = "";
+      }
+      headings[index] = currentHeading;
+      continue;
+    }
+
+    if (!inFence) {
+      const headingMatch = ATX_HEADING_RE.exec(line);
+      if (headingMatch) {
+        currentHeading = headingMatch[1].trim();
+      }
+    }
+    headings[index] = currentHeading;
+  }
+
+  return headings;
+}
+
+export function shouldIncludeCheckboxTask(
+  lineText: string,
+  fileFrontmatter: Record<string, unknown> | undefined,
+  fileTags: readonly string[],
+  headingText: string,
+  mode: CheckboxFilterMode,
+): boolean {
+  if (mode === "all") {
+    return true;
+  }
+  if (hasInlineAgentCheckboxSignal(lineText)) {
+    return true;
+  }
+  if (hasNoteAgentSignal(fileFrontmatter, fileTags)) {
+    return true;
+  }
+  return isAgentHeading(headingText);
+}
+
 export function parseCheckboxTaskLine(
   lineText: string,
   lineIndex: number,
   file: VaultFileMeta,
   harnesses: readonly HarnessProfile[] = DEFAULT_HARNESSES,
   fileFrontmatter?: Record<string, unknown>,
+  options?: {
+    fileTags?: readonly string[];
+    headingText?: string;
+    filterMode?: CheckboxFilterMode;
+  },
 ): AgentTaskItem | null {
   const match = CHECKBOX_LINE_RE.exec(lineText);
   if (!match) {
@@ -75,6 +143,22 @@ export function parseCheckboxTaskLine(
   const marker = match[2];
   const rawBody = match[4].trim();
   if (!rawBody) {
+    return null;
+  }
+
+  const filterMode = options?.filterMode ?? "all";
+  const fileTags = options?.fileTags ?? [];
+  const headingText = options?.headingText ?? "";
+
+  if (
+    !shouldIncludeCheckboxTask(
+      lineText,
+      fileFrontmatter,
+      fileTags,
+      headingText,
+      filterMode,
+    )
+  ) {
     return null;
   }
 
@@ -100,6 +184,19 @@ export function parseCheckboxTaskLine(
     tagMatch = INLINE_TAG_RE.exec(rawBody);
   }
 
+  if (!rawHarnessTag) {
+    const harnessFieldMatch = INLINE_HARNESS_FIELD_RE.exec(rawBody);
+    if (harnessFieldMatch) {
+      rawHarnessTag = harnessFieldMatch[1];
+    }
+  }
+  if (!rawAgentTag) {
+    const agentFieldMatch = INLINE_AGENT_FIELD_RE.exec(rawBody);
+    if (agentFieldMatch) {
+      rawAgentTag = agentFieldMatch[1];
+    }
+  }
+
   const cleanedTitle = stripHarnessAndAgentTags(rawBody);
 
   const fallbackHarness = extractString(fileFrontmatter, ["harness"]);
@@ -116,6 +213,14 @@ export function parseCheckboxTaskLine(
     rawAgentTag || fallbackAgent,
     harnesses,
   );
+
+  const hasAgentSignal =
+    resolved.id.length > 0 ||
+    rawHarnessTag.length > 0 ||
+    rawAgentTag.length > 0 ||
+    hasInlineAgentCheckboxSignal(lineText) ||
+    hasNoteAgentSignal(fileFrontmatter, fileTags) ||
+    isAgentHeading(headingText);
 
   return {
     id: `${file.path}#L${lineIndex}`,
@@ -137,6 +242,7 @@ export function parseCheckboxTaskLine(
     updatedMs: file.mtimeMs,
     summary: `From ${file.basename} (line ${lineIndex + 1})`,
     tags,
+    hasAgentSignal,
   };
 }
 

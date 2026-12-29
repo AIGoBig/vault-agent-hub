@@ -8,18 +8,25 @@ import {
 import { AutoDetectFoldersModal } from "../modals/auto-detect-modal";
 import {
   cloneDefaultHarnesses,
+  DEFAULT_EXCLUDED_FOLDER_PATTERNS,
   formatAliasList,
   formatFolderList,
+  formatPatternList,
+  formatTagList,
   parseAliasList,
   parseFolderList,
+  parsePatternList,
+  parseTagList,
   sanitizeHarnessId,
   sanitizeRelativeFolder,
 } from "./defaults";
 import type VaultAgentHubPlugin from "../main";
 import type {
   BoardViewMode,
+  CheckboxFilterMode,
   EffortLevel,
   HarnessProfile,
+  TaskScopeMode,
   TaskStatusCategory,
 } from "../types";
 
@@ -97,6 +104,42 @@ export class AgentHubSettingTab extends PluginSettingTab {
             desc: "Scan Markdown checklist lines inside configured task folders.",
             aliases: ["checkbox", "todo", "list items"],
             render: (setting) => this.configureIncludeCheckboxes(setting),
+          },
+        ],
+      },
+      {
+        type: "group",
+        heading: "Noise filtering",
+        items: [
+          {
+            name: "Ignore daily and archive notes",
+            desc: "Skip date-named notes and folders matching excluded patterns in tasks and recent outputs.",
+            aliases: ["daily", "journal", "archive", "noise", "filter"],
+            render: (setting) => this.configureIgnoreDailyAndArchive(setting),
+          },
+          {
+            name: "Excluded folder patterns",
+            desc: "Comma-separated folder keywords or paths skipped when noise filtering is enabled.",
+            aliases: ["exclude", "ignore", "snapshot", "backup", "chat"],
+            render: (setting) => this.configureExcludedFolderPatterns(setting),
+          },
+          {
+            name: "Checkbox task filter",
+            desc: "Choose whether checkbox scanning captures only agent-tagged items or all checklist items.",
+            aliases: ["checkbox", "agent-only", "ai"],
+            render: (setting) => this.configureCheckboxFilterMode(setting),
+          },
+          {
+            name: "Default task scope",
+            desc: "Choose whether the board opens with all non-noise tasks or only agent and AI tasks.",
+            aliases: ["scope", "agent", "ai"],
+            render: (setting) => this.configureTaskScopeMode(setting),
+          },
+          {
+            name: "Excluded tags",
+            desc: "Comma-separated tags to hide from the board (for example: personal, human).",
+            aliases: ["tags", "blacklist", "hide"],
+            render: (setting) => this.configureExcludedTags(setting),
           },
         ],
       },
@@ -218,6 +261,43 @@ export class AgentHubSettingTab extends PluginSettingTab {
         .setName("Include checkbox tasks")
         .setDesc(
           "Scan Markdown checklist lines inside configured task folders.",
+        ),
+    );
+
+    new Setting(containerEl).setName("Noise filtering").setHeading();
+    this.configureIgnoreDailyAndArchive(
+      new Setting(containerEl)
+        .setName("Ignore daily and archive notes")
+        .setDesc(
+          "Skip date-named notes and folders matching excluded patterns in tasks and recent outputs.",
+        ),
+    );
+    this.configureExcludedFolderPatterns(
+      new Setting(containerEl)
+        .setName("Excluded folder patterns")
+        .setDesc(
+          "Comma-separated folder keywords or paths skipped when noise filtering is enabled.",
+        ),
+    );
+    this.configureCheckboxFilterMode(
+      new Setting(containerEl)
+        .setName("Checkbox task filter")
+        .setDesc(
+          "Choose whether checkbox scanning captures only agent-tagged items or all checklist items.",
+        ),
+    );
+    this.configureTaskScopeMode(
+      new Setting(containerEl)
+        .setName("Default task scope")
+        .setDesc(
+          "Choose whether the board opens with all non-noise tasks or only agent and AI tasks.",
+        ),
+    );
+    this.configureExcludedTags(
+      new Setting(containerEl)
+        .setName("Excluded tags")
+        .setDesc(
+          "Comma-separated tags to hide from the board (for example: personal, human).",
         ),
     );
 
@@ -343,6 +423,7 @@ export class AgentHubSettingTab extends PluginSettingTab {
             await this.plugin.updateTaskFolders(folders);
             this.refreshTab();
           },
+          this.plugin.settings.excludedFolderPatterns,
         ).open();
       }),
     );
@@ -354,6 +435,84 @@ export class AgentHubSettingTab extends PluginSettingTab {
         .setValue(this.plugin.settings.includeCheckboxTasks)
         .onChange(async (value) => {
           this.plugin.settings.includeCheckboxTasks = value;
+          await this.plugin.saveSettings();
+        }),
+    );
+  }
+
+  private configureIgnoreDailyAndArchive(setting: Setting): void {
+    setting.addToggle((toggle) =>
+      toggle
+        .setValue(this.plugin.settings.ignoreDailyAndArchiveNotes)
+        .onChange(async (value) => {
+          this.plugin.settings.ignoreDailyAndArchiveNotes = value;
+          await this.plugin.saveSettings();
+        }),
+    );
+  }
+
+  private configureExcludedFolderPatterns(setting: Setting): void {
+    setting
+      .addTextArea((textArea) =>
+        textArea
+          .setPlaceholder(formatPatternList(DEFAULT_EXCLUDED_FOLDER_PATTERNS))
+          .setValue(
+            formatPatternList(this.plugin.settings.excludedFolderPatterns),
+          )
+          .onChange(async (value) => {
+            this.plugin.settings.excludedFolderPatterns =
+              parsePatternList(value);
+            await this.plugin.saveSettings();
+          }),
+      )
+      .addExtraButton((button) =>
+        button
+          .setIcon("rotate-ccw")
+          .setTooltip("Restore default excluded folder patterns")
+          .onClick(async () => {
+            this.plugin.settings.excludedFolderPatterns = [
+              ...DEFAULT_EXCLUDED_FOLDER_PATTERNS,
+            ];
+            await this.plugin.saveSettings();
+            new Notice("Restored default excluded folder patterns.");
+            this.refreshTab();
+          }),
+      );
+  }
+
+  private configureCheckboxFilterMode(setting: Setting): void {
+    setting.addDropdown((dropdown) =>
+      dropdown
+        .addOption("agent-only", "Agent and AI checkboxes only")
+        .addOption("all", "All checkboxes")
+        .setValue(this.plugin.settings.checkboxFilterMode)
+        .onChange(async (value) => {
+          this.plugin.settings.checkboxFilterMode = value as CheckboxFilterMode;
+          await this.plugin.saveSettings();
+        }),
+    );
+  }
+
+  private configureTaskScopeMode(setting: Setting): void {
+    setting.addDropdown((dropdown) =>
+      dropdown
+        .addOption("all", "All non-noise tasks")
+        .addOption("agent-first", "Agent and AI tasks only")
+        .setValue(this.plugin.settings.taskScopeMode)
+        .onChange(async (value) => {
+          this.plugin.settings.taskScopeMode = value as TaskScopeMode;
+          await this.plugin.saveSettings();
+        }),
+    );
+  }
+
+  private configureExcludedTags(setting: Setting): void {
+    setting.addText((text) =>
+      text
+        .setPlaceholder("Personal, human")
+        .setValue(formatTagList(this.plugin.settings.excludedTags))
+        .onChange(async (value) => {
+          this.plugin.settings.excludedTags = parseTagList(value);
           await this.plugin.saveSettings();
         }),
     );

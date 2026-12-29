@@ -1,6 +1,11 @@
 import { DEFAULT_HARNESSES, DEFAULT_STATUS_MAPPING } from "../settings/defaults";
 import { sanitizeSafeUrl } from "./dispatch-kit";
 import { normalizeEffort, resolveHarness } from "./harness-registry";
+import {
+  hasExcludedTag,
+  hasNoteAgentSignal,
+  isAgentTask,
+} from "./task-filter";
 import type {
   AgentOutputItem,
   AgentRunState,
@@ -12,6 +17,7 @@ import type {
   StatusFilter,
   StatusMappingConfig,
   TaskPriority,
+  TaskScopeMode,
   TaskStatusCategory,
   VaultFileMeta,
 } from "../types";
@@ -222,7 +228,10 @@ export function extractTaskFromMetadata(
   const effort = normalizeEffort(frontmatter?.effort);
   const priority = normalizePriority(frontmatter?.priority);
   const updatedMs = parseTimestampMs(
-    frontmatter?.updated ?? frontmatter?.updated_at ?? frontmatter?.modified,
+    frontmatter?.updated ??
+      frontmatter?.updated_at ??
+      frontmatter?.modified ??
+      frontmatter?.dateModified,
     file.mtimeMs,
   );
   const summary = extractStringField(frontmatter, [
@@ -231,6 +240,12 @@ export function extractTaskFromMetadata(
     "next_step",
   ]);
   const tags = parseTags(frontmatter?.tags ?? frontmatter?.tag, inlineTags);
+  const hasAgentSignal =
+    hasNoteAgentSignal(frontmatter, tags) ||
+    resolvedHarness.id.length > 0 ||
+    agent.length > 0 ||
+    model.length > 0 ||
+    effort.length > 0;
 
   return {
     id: file.path,
@@ -249,6 +264,7 @@ export function extractTaskFromMetadata(
     updatedMs,
     summary,
     tags,
+    hasAgentSignal,
   };
 }
 
@@ -469,12 +485,20 @@ export function filterAndSortTasks(
   filter: StatusFilter,
   query: string,
   harnessFilter = "",
+  scopeMode: TaskScopeMode = "all",
+  excludedTags: readonly string[] = [],
 ): AgentTaskItem[] {
   const normalizedQuery = query.trim().toLowerCase();
   const normalizedHarness = harnessFilter.trim().toLowerCase();
 
   return tasks
     .filter((task) => {
+      if (excludedTags.length > 0 && hasExcludedTag(task.tags, excludedTags)) {
+        return false;
+      }
+      if (scopeMode === "agent-first" && !isAgentTask(task)) {
+        return false;
+      }
       if (filter !== "all" && task.status !== filter) {
         return false;
       }

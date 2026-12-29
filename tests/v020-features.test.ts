@@ -265,8 +265,11 @@ void describe("smart folder auto-detector", async () => {
     assert.equal(candidates.length, 2);
     assert.equal(candidates[0]?.folder, "Projects/Agents");
     assert.equal(candidates[0]?.statusNoteCount, 2);
-    assert.equal(candidates[0]?.score, 7);
+    assert.equal(candidates[0]?.confidence, "recommended");
+    assert.ok((candidates[0]?.score ?? 0) > (candidates[1]?.score ?? 0));
     assert.equal(candidates[1]?.folder, "Notes/Daily");
+    assert.equal(candidates[1]?.confidence, "noise");
+    assert.equal(candidates[1]?.noiseReason, "Daily notes");
     assert.equal(candidates[1]?.alreadySelected, true);
   });
 });

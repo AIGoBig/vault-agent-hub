@@ -15,6 +15,12 @@ export type BoardViewMode = "board" | "list";
 
 export type TaskSourceKind = "frontmatter" | "checkbox";
 
+export type CheckboxFilterMode = "agent-only" | "all";
+
+export type TaskScopeMode = "agent-first" | "all";
+
+export type FolderConfidence = "recommended" | "possible" | "noise";
+
 export type AgentRunState =
   | "running"
   | "idle"
@@ -46,6 +52,11 @@ export interface VaultAgentHubSettings {
   statusJsonPath: string;
   defaultViewMode: BoardViewMode;
   includeCheckboxTasks: boolean;
+  checkboxFilterMode: CheckboxFilterMode;
+  taskScopeMode: TaskScopeMode;
+  ignoreDailyAndArchiveNotes: boolean;
+  excludedFolderPatterns: string[];
+  excludedTags: string[];
   autoRefresh: boolean;
   refreshDebounceMs: number;
   recentOutputsLimit: number;
@@ -82,6 +93,7 @@ export interface AgentTaskItem {
   updatedMs: number;
   summary: string;
   tags: string[];
+  hasAgentSignal?: boolean;
 }
 
 export interface AgentOutputItem {
@@ -134,11 +146,17 @@ export interface HarnessFleetItem {
 
 export interface FolderCandidate {
   folder: string;
+  agentNoteCount: number;
   statusNoteCount: number;
   checkboxTaskCount: number;
   markdownCount: number;
+  dateNamedNoteCount: number;
   score: number;
+  confidence: FolderConfidence;
+  noiseReason: string;
+  sampleTitles: string[];
   alreadySelected: boolean;
+  existsInVault: boolean;
 }
 
 export interface BoardCounts {

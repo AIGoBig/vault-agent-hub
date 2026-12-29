@@ -3,13 +3,16 @@ import {
   ItemView,
   Notice,
   TFile,
+  TFolder,
   WorkspaceLeaf,
+  normalizePath,
   setIcon,
 } from "obsidian";
 import { AutoDetectFoldersModal } from "../modals/auto-detect-modal";
 import { CreateTaskModal } from "../modals/create-task-modal";
 import { DispatchTaskModal } from "../modals/dispatch-modal";
 import {
+  computeBoardCounts,
   filterAndSortTasks,
   formatRelativeTime,
   getAgentStateLabel,
@@ -17,6 +20,16 @@ import {
   getStatusLabel,
 } from "../services/frontmatter-parser";
 import { getEffortLabel } from "../services/harness-registry";
+import {
+  DEFAULT_DONE_COLUMN_LIMIT,
+  DEFAULT_KANBAN_COLUMN_LIMIT,
+  KANBAN_COLUMN_PAGE_STEP,
+  getNextTaskStatus,
+  isAgentTask,
+  matchExcludedFolderPattern,
+  paginateItems,
+  removeFolderFromList,
+} from "../services/task-filter";
 import {
   createSampleWorkspace,
   isPathRelevantToSettings,
@@ -32,6 +45,7 @@ import type {
   ExternalAgentStatusSnapshot,
   HarnessFleetItem,
   StatusFilter,
+  TaskScopeMode,
   TaskStatusCategory,
   VaultAgentHubSettings,
 } from "../types";
@@ -41,7 +55,9 @@ export const VIEW_TYPE_AGENT_HUB = "vault-agent-hub-board";
 export interface AgentHubViewHost {
   getSettings(): VaultAgentHubSettings;
   updateTaskFolders(folders: string[]): Promise<void>;
+  excludeFolder(folder: string): Promise<void>;
   setDefaultViewMode(mode: BoardViewMode): Promise<void>;
+  setTaskScopeMode(mode: TaskScopeMode): Promise<void>;
 }
 
 const FILTER_ORDER: readonly StatusFilter[] = [
@@ -60,6 +76,10 @@ const KANBAN_COLUMNS: readonly TaskStatusCategory[] = [
   "blocked",
   "done",
 ];
+
+const DEFAULT_LIST_LIMIT = 30;
+const LIST_PAGE_STEP = 30;
+const MAX_COLLAPSED_FOLDER_CHIPS = 5;
 
 const BUILTIN_HARNESS_ICONS: Record<string, string> = {
   orca: "network",
@@ -95,12 +115,37 @@ function getHarnessStyleClass(harnessId: string): string {
     : "is-harness-custom";
 }
 
+function createDefaultColumnLimits(): Record<TaskStatusCategory, number> {
+  return {
+    todo: DEFAULT_KANBAN_COLUMN_LIMIT,
+    in_progress: DEFAULT_KANBAN_COLUMN_LIMIT,
+    review: DEFAULT_KANBAN_COLUMN_LIMIT,
+    blocked: DEFAULT_KANBAN_COLUMN_LIMIT,
+    done: DEFAULT_DONE_COLUMN_LIMIT,
+  };
+}
+
+function getShortFolderLabel(folder: string): string {
+  const segments = folder.split("/").filter((s) => s.length > 0);
+  if (segments.length <= 2) {
+    return folder;
+  }
+  return `…/${segments.slice(-2).join("/")}`;
+}
+
 export class AgentHubView extends ItemView {
   private readonly host: AgentHubViewHost;
   private activeFilter: StatusFilter = "all";
   private activeHarnessFilter = "";
   private viewMode: BoardViewMode = "board";
+  private taskScopeMode: TaskScopeMode = "all";
   private searchQuery = "";
+  private fleetExpanded = false;
+  private folderChipsExpanded = false;
+  private columnLimits: Record<TaskStatusCategory, number> =
+    createDefaultColumnLimits();
+  private listVisibleLimit = DEFAULT_LIST_LIMIT;
+
   private snapshot: BoardSnapshot | null = null;
   private debounceTimer: number | null = null;
   private renderComponent: Component | null = null;
@@ -119,7 +164,9 @@ export class AgentHubView extends ItemView {
   private emptyContainerEl: HTMLElement | null = null;
   private mainGridEl: HTMLElement | null = null;
   private tabsContainerEl: HTMLElement | null = null;
+  private scopeSwitchContainerEl: HTMLElement | null = null;
   private viewSwitchContainerEl: HTMLElement | null = null;
+  private folderChipsContainerEl: HTMLElement | null = null;
   private harnessFilterChipEl: HTMLElement | null = null;
   private taskCountEl: HTMLElement | null = null;
   private taskContainerEl: HTMLElement | null = null;
@@ -130,7 +177,9 @@ export class AgentHubView extends ItemView {
   constructor(leaf: WorkspaceLeaf, host: AgentHubViewHost) {
     super(leaf);
     this.host = host;
-    this.viewMode = host.getSettings().defaultViewMode;
+    const settings = host.getSettings();
+    this.viewMode = settings.defaultViewMode;
+    this.taskScopeMode = settings.taskScopeMode;
   }
 
   getViewType(): string {
@@ -147,7 +196,10 @@ export class AgentHubView extends ItemView {
 
   async onOpen(): Promise<void> {
     this.isViewOpen = true;
-    this.viewMode = this.host.getSettings().defaultViewMode;
+    const settings = this.host.getSettings();
+    this.viewMode = settings.defaultViewMode;
+    this.taskScopeMode = settings.taskScopeMode;
+    this.resetPagination();
     this.contentEl.empty();
     this.contentEl.addClass("view-type-vault-agent-hub");
     this.buildShell();
@@ -201,6 +253,7 @@ export class AgentHubView extends ItemView {
         this.refreshSeq = seq;
 
         const settings = this.host.getSettings();
+        this.taskScopeMode = settings.taskScopeMode;
         const nextSnapshot = await scanVaultBoard(this.app, settings);
 
         if (!this.isViewOpen || seq !== this.refreshSeq) {
@@ -223,6 +276,11 @@ export class AgentHubView extends ItemView {
       this.isRefreshing = false;
       this.rootEl?.removeClass("is-refreshing");
     }
+  }
+
+  private resetPagination(): void {
+    this.columnLimits = createDefaultColumnLimits();
+    this.listVisibleLimit = DEFAULT_LIST_LIMIT;
   }
 
   private buildShell(): void {
@@ -249,10 +307,6 @@ export class AgentHubView extends ItemView {
     headingGroup.createEl("h1", {
       cls: "vault-agent-hub__title",
       text: "Agent hub",
-    });
-    headingGroup.createEl("p", {
-      cls: "vault-agent-hub__subtitle",
-      text: "Track agent tasks, harnesses, runtime status, and recent vault outputs in one board.",
     });
 
     const headerActions = header.createDiv({
@@ -290,7 +344,7 @@ export class AgentHubView extends ItemView {
       attr: { "aria-hidden": "true" },
     });
     setIcon(detectIcon, "folder-search");
-    detectBtn.createSpan({ text: "Auto-detect folders" });
+    detectBtn.createSpan({ text: "Auto-detect" });
     this.registerDomEvent(detectBtn, "click", () => {
       this.openAutoDetectModal();
     });
@@ -339,8 +393,18 @@ export class AgentHubView extends ItemView {
       cls: "vault-agent-hub__panel-count",
     });
 
-    this.viewSwitchContainerEl = tasksHead.createDiv({
-      cls: "vault-agent-hub__view-switch",
+    const panelControls = tasksHead.createDiv({
+      cls: "vault-agent-hub__panel-controls",
+    });
+    this.scopeSwitchContainerEl = panelControls.createDiv({
+      cls: "vault-agent-hub__segmented",
+      attr: {
+        role: "group",
+        "aria-label": "Task scope",
+      },
+    });
+    this.viewSwitchContainerEl = panelControls.createDiv({
+      cls: "vault-agent-hub__segmented",
       attr: {
         role: "group",
         "aria-label": "View mode",
@@ -348,7 +412,10 @@ export class AgentHubView extends ItemView {
     });
 
     const toolbar = tasksPanel.createDiv({ cls: "vault-agent-hub__toolbar" });
-    this.tabsContainerEl = toolbar.createDiv({
+    const filterLine = toolbar.createDiv({
+      cls: "vault-agent-hub__filter-line",
+    });
+    this.tabsContainerEl = filterLine.createDiv({
       cls: "vault-agent-hub__tabs",
       attr: {
         role: "tablist",
@@ -356,23 +423,21 @@ export class AgentHubView extends ItemView {
       },
     });
 
-    this.harnessFilterChipEl = toolbar.createDiv({
-      cls: "vault-agent-hub__active-filter-row",
+    const searchRow = filterLine.createDiv({
+      cls: "vault-agent-hub__search-row",
     });
-
-    const searchRow = toolbar.createDiv({ cls: "vault-agent-hub__search-row" });
     const searchInput = searchRow.createEl("input", {
       cls: "vault-agent-hub__search-input",
       attr: {
         type: "search",
-        placeholder: "Search by title, harness, model, summary, or tag...",
+        placeholder: "Search title, harness, model, or tag...",
         "aria-label": "Search tasks",
       },
     });
     this.searchInputEl = searchInput;
 
     const clearBtn = searchRow.createEl("button", {
-      cls: "vault-agent-hub__button",
+      cls: "vault-agent-hub__button vault-agent-hub__button--compact",
       text: "Clear",
       attr: {
         type: "button",
@@ -385,6 +450,7 @@ export class AgentHubView extends ItemView {
     this.registerDomEvent(searchInput, "input", () => {
       this.searchQuery = searchInput.value;
       clearBtn.hidden = this.searchQuery.trim().length === 0;
+      this.resetPagination();
       this.rerenderInteractiveSections();
     });
 
@@ -394,6 +460,7 @@ export class AgentHubView extends ItemView {
         this.searchQuery = "";
         searchInput.value = "";
         clearBtn.hidden = true;
+        this.resetPagination();
         this.rerenderInteractiveSections();
       }
     });
@@ -402,8 +469,16 @@ export class AgentHubView extends ItemView {
       this.searchQuery = "";
       searchInput.value = "";
       clearBtn.hidden = true;
+      this.resetPagination();
       this.rerenderInteractiveSections();
       searchInput.focus();
+    });
+
+    this.harnessFilterChipEl = toolbar.createDiv({
+      cls: "vault-agent-hub__active-filter-row",
+    });
+    this.folderChipsContainerEl = toolbar.createDiv({
+      cls: "vault-agent-hub__folder-bar",
     });
 
     this.taskContainerEl = tasksPanel.createDiv();
@@ -499,6 +574,13 @@ export class AgentHubView extends ItemView {
     this.mainGridEl.toggleClass("is-board-mode", this.viewMode === "board");
   }
 
+  private getScopeFilteredTasks(snapshot: BoardSnapshot): AgentTaskItem[] {
+    if (this.taskScopeMode !== "agent-first") {
+      return snapshot.tasks;
+    }
+    return snapshot.tasks.filter((task) => isAgentTask(task));
+  }
+
   private renderSnapshot(): void {
     if (!this.snapshot) {
       return;
@@ -509,9 +591,11 @@ export class AgentHubView extends ItemView {
     this.renderExternalStatus(this.snapshot.externalStatus);
     this.renderKpis(this.snapshot);
     this.renderEmptyState(this.snapshot, component);
+    this.renderScopeSwitch(component);
     this.renderViewSwitch(component);
     this.renderTabs(this.snapshot, component);
     this.renderActiveHarnessChip(component);
+    this.renderActiveFolderChips(component);
     this.renderTasksSection(component);
     this.renderOutputsSection(this.snapshot, component);
   }
@@ -523,10 +607,13 @@ export class AgentHubView extends ItemView {
     this.syncLayoutModeClasses();
     const component = this.resetRenderComponent();
     this.renderHarnessFleet(this.snapshot.fleet, component);
+    this.renderKpis(this.snapshot);
     this.renderEmptyState(this.snapshot, component);
+    this.renderScopeSwitch(component);
     this.renderViewSwitch(component);
     this.renderTabs(this.snapshot, component);
     this.renderActiveHarnessChip(component);
+    this.renderActiveFolderChips(component);
     this.renderTasksSection(component);
     this.renderOutputsSection(this.snapshot, component);
   }
@@ -544,10 +631,23 @@ export class AgentHubView extends ItemView {
       return;
     }
 
+    const activeFleet = fleet.filter(
+      (item) =>
+        item.runState !== "none" ||
+        item.activeTaskCount > 0 ||
+        item.recentOutputCount > 0 ||
+        item.harnessId === this.activeHarnessFilter,
+    );
+    const hasInactive = activeFleet.length < fleet.length;
+    const isCollapsedEmpty = !this.fleetExpanded && activeFleet.length === 0;
+
     const section = container.createEl("section", {
-      cls: "vault-agent-hub__fleet",
+      cls: isCollapsedEmpty
+        ? "vault-agent-hub__fleet is-collapsed"
+        : "vault-agent-hub__fleet",
       attr: { "aria-label": "Harness fleet" },
     });
+
     const head = section.createDiv({ cls: "vault-agent-hub__fleet-head" });
     const titleGroup = head.createDiv({
       cls: "vault-agent-hub__panel-title-group",
@@ -556,22 +656,52 @@ export class AgentHubView extends ItemView {
       cls: "vault-agent-hub__status-strip-title",
       text: "Harness fleet",
     });
+
     const liveCount = fleet.filter((item) => item.runState !== "none").length;
+    let metaText: string;
+    if (isCollapsedEmpty) {
+      metaText = "No active harness tasks or runs yet";
+    } else if (liveCount > 0) {
+      metaText = `${activeFleet.length} active of ${fleet.length} · ${liveCount} live`;
+    } else {
+      metaText = `${activeFleet.length} active of ${fleet.length}`;
+    }
     titleGroup.createSpan({
       cls: "vault-agent-hub__status-strip-meta",
-      text:
-        liveCount > 0
-          ? `${fleet.length} profiles · ${liveCount} live`
-          : `${fleet.length} profiles`,
+      text: metaText,
     });
 
-    head.createSpan({
-      cls: "vault-agent-hub__status-strip-meta",
-      text: "Select a harness to filter board and outputs",
-    });
+    if (hasInactive) {
+      const toggleBtn = head.createEl("button", {
+        cls: "vault-agent-hub__button vault-agent-hub__button--compact vault-agent-hub__fleet-toggle",
+        attr: {
+          type: "button",
+          "aria-expanded": this.fleetExpanded ? "true" : "false",
+        },
+      });
+      const toggleIcon = toggleBtn.createSpan({
+        cls: "vault-agent-hub__button-icon",
+        attr: { "aria-hidden": "true" },
+      });
+      setIcon(toggleIcon, this.fleetExpanded ? "chevron-up" : "chevron-down");
+      toggleBtn.createSpan({
+        text: this.fleetExpanded
+          ? "Hide inactive"
+          : `Show all ${fleet.length} harnesses`,
+      });
+      component.registerDomEvent(toggleBtn, "click", () => {
+        this.fleetExpanded = !this.fleetExpanded;
+        this.rerenderInteractiveSections();
+      });
+    }
 
+    if (isCollapsedEmpty) {
+      return;
+    }
+
+    const visibleFleet = this.fleetExpanded ? fleet : activeFleet;
     const list = section.createDiv({ cls: "vault-agent-hub__fleet-list" });
-    for (const item of fleet) {
+    for (const item of visibleFleet) {
       const isSelected = this.activeHarnessFilter === item.harnessId;
       const isQuiet =
         !isSelected &&
@@ -634,6 +764,7 @@ export class AgentHubView extends ItemView {
       component.registerDomEvent(pill, "click", () => {
         this.activeHarnessFilter =
           this.activeHarnessFilter === item.harnessId ? "" : item.harnessId;
+        this.resetPagination();
         this.rerenderInteractiveSections();
         this.announce(
           this.activeHarnessFilter
@@ -768,6 +899,17 @@ export class AgentHubView extends ItemView {
     container.empty();
 
     const settings = this.host.getSettings();
+    const scopedTasks = this.getScopeFilteredTasks(snapshot);
+    const counts =
+      this.taskScopeMode === "agent-first"
+        ? computeBoardCounts(
+            scopedTasks,
+            snapshot.outputs,
+            snapshot.scannedAtMs,
+            settings.recentWindowDays,
+          )
+        : snapshot.counts;
+
     const kpiGrid = container.createEl("section", {
       cls: "vault-agent-hub__kpis",
       attr: { "aria-label": "Board metrics" },
@@ -780,27 +922,30 @@ export class AgentHubView extends ItemView {
       extraClass?: string;
     }> = [
       {
-        label: "Total tasks",
-        value: snapshot.counts.total,
-        sub: "Across scanned folders",
+        label: this.taskScopeMode === "agent-first" ? "Agent tasks" : "Total tasks",
+        value: counts.total,
+        sub:
+          this.taskScopeMode === "agent-first"
+            ? `${snapshot.counts.total} in folders`
+            : "Non-noise scanned",
       },
       {
         label: "In progress",
-        value: snapshot.counts.inProgress,
+        value: counts.inProgress,
         sub:
-          snapshot.counts.blocked > 0
-            ? `${snapshot.counts.blocked} blocked`
+          counts.blocked > 0
+            ? `${counts.blocked} blocked`
             : "Active right now",
       },
       {
         label: "Todo & review",
-        value: snapshot.counts.todoAndReview,
-        sub: `${snapshot.counts.todo} todo · ${snapshot.counts.review} review`,
+        value: counts.todoAndReview,
+        sub: `${counts.todo} todo · ${counts.review} review`,
         extraClass: "is-pending",
       },
       {
         label: "Done",
-        value: snapshot.counts.done,
+        value: counts.done,
         sub: "Completed tasks",
         extraClass: "is-done",
       },
@@ -860,12 +1005,12 @@ export class AgentHubView extends ItemView {
       cls: "vault-agent-hub__empty-title",
       text: missingFolders
         ? "No configured agent folders found yet"
-        : "Your configured folders do not contain Markdown notes yet",
+        : "Your configured folders do not contain matching task notes yet",
     });
 
     card.createEl("p", {
       cls: "vault-agent-hub__empty-desc",
-      text: "Auto-detect existing folders in your vault that already contain status notes or task checkboxes, or generate a sample workspace to explore the board right away.",
+      text: "Auto-detect folders in your vault that contain agent metadata or status notes, or generate a sample workspace to explore the board.",
     });
 
     const folderInfo = [
@@ -919,6 +1064,51 @@ export class AgentHubView extends ItemView {
     });
   }
 
+  private renderScopeSwitch(component: Component): void {
+    const container = this.scopeSwitchContainerEl;
+    if (!container) {
+      return;
+    }
+    container.empty();
+
+    const options: Array<{ id: TaskScopeMode; label: string; icon: string }> = [
+      { id: "agent-first", label: "Agent / AI only", icon: "bot" },
+      { id: "all", label: "All tasks", icon: "layers" },
+    ];
+
+    for (const option of options) {
+      const isActive = this.taskScopeMode === option.id;
+      const btn = container.createEl("button", {
+        cls: isActive
+          ? "vault-agent-hub__seg-btn is-active"
+          : "vault-agent-hub__seg-btn",
+        attr: {
+          type: "button",
+          "aria-pressed": isActive ? "true" : "false",
+          "aria-label": `Show ${option.label.toLowerCase()}`,
+          "data-tooltip-position": "bottom",
+        },
+      });
+      const iconSpan = btn.createSpan({
+        cls: "vault-agent-hub__button-icon",
+        attr: { "aria-hidden": "true" },
+      });
+      setIcon(iconSpan, option.icon);
+      btn.createSpan({ text: option.label });
+
+      component.registerDomEvent(btn, "click", () => {
+        if (this.taskScopeMode === option.id) {
+          return;
+        }
+        this.taskScopeMode = option.id;
+        this.resetPagination();
+        void this.host.setTaskScopeMode(option.id);
+        this.rerenderInteractiveSections();
+        this.announce(`Task scope switched to ${option.label.toLowerCase()}.`);
+      });
+    }
+  }
+
   private renderViewSwitch(component: Component): void {
     const container = this.viewSwitchContainerEl;
     if (!container) {
@@ -935,8 +1125,8 @@ export class AgentHubView extends ItemView {
       const isActive = this.viewMode === mode.id;
       const btn = container.createEl("button", {
         cls: isActive
-          ? "vault-agent-hub__view-btn is-active"
-          : "vault-agent-hub__view-btn",
+          ? "vault-agent-hub__seg-btn is-active"
+          : "vault-agent-hub__seg-btn",
         attr: {
           type: "button",
           "aria-pressed": isActive ? "true" : "false",
@@ -995,9 +1185,105 @@ export class AgentHubView extends ItemView {
     });
     component.registerDomEvent(clearBtn, "click", () => {
       this.activeHarnessFilter = "";
+      this.resetPagination();
       this.rerenderInteractiveSections();
       this.announce("Cleared harness filter.");
     });
+  }
+
+  private renderActiveFolderChips(component: Component): void {
+    const container = this.folderChipsContainerEl;
+    if (!container) {
+      return;
+    }
+    container.empty();
+
+    const settings = this.host.getSettings();
+    const folders = settings.taskFolders;
+    if (folders.length === 0) {
+      container.hidden = true;
+      return;
+    }
+
+    container.hidden = false;
+    container.createSpan({
+      cls: "vault-agent-hub__folder-bar-label",
+      text: "Folders",
+    });
+
+    const shouldTruncate =
+      !this.folderChipsExpanded && folders.length > MAX_COLLAPSED_FOLDER_CHIPS;
+    const visibleFolders = shouldTruncate
+      ? folders.slice(0, MAX_COLLAPSED_FOLDER_CHIPS)
+      : folders;
+
+    for (const folder of visibleFolders) {
+      const normalized = normalizePath(folder);
+      const exists =
+        this.app.vault.getAbstractFileByPath(normalized) instanceof TFolder;
+      const isNoiseFiltered =
+        settings.ignoreDailyAndArchiveNotes &&
+        matchExcludedFolderPattern(folder, settings.excludedFolderPatterns) !==
+          null;
+
+      const chipClasses = ["vault-agent-hub__folder-chip"];
+      if (isNoiseFiltered || !exists) {
+        chipClasses.push("is-muted");
+      }
+
+      const chip = container.createDiv({
+        cls: chipClasses.join(" "),
+        attr: { title: folder },
+      });
+      const folderIcon = chip.createSpan({
+        cls: "vault-agent-hub__folder-chip-icon",
+        attr: { "aria-hidden": "true" },
+      });
+      setIcon(folderIcon, isNoiseFiltered ? "eye-off" : "folder");
+
+      chip.createSpan({
+        cls: "vault-agent-hub__folder-chip-text",
+        text: getShortFolderLabel(folder),
+      });
+
+      if (isNoiseFiltered) {
+        chip.createSpan({
+          cls: "vault-agent-hub__folder-chip-state",
+          text: "Filtered",
+        });
+      } else if (!exists) {
+        chip.createSpan({
+          cls: "vault-agent-hub__folder-chip-state",
+          text: "Missing",
+        });
+      }
+
+      const removeBtn = chip.createEl("button", {
+        cls: "vault-agent-hub__folder-chip-remove",
+        attr: {
+          type: "button",
+          "aria-label": `Remove folder ${folder}`,
+          "data-tooltip-position": "bottom",
+        },
+      });
+      setIcon(removeBtn, "x");
+      component.registerDomEvent(removeBtn, "click", () => {
+        void this.handleRemoveFolderChip(folder);
+      });
+    }
+
+    if (folders.length > MAX_COLLAPSED_FOLDER_CHIPS) {
+      const hiddenCount = folders.length - MAX_COLLAPSED_FOLDER_CHIPS;
+      const expandBtn = container.createEl("button", {
+        cls: "vault-agent-hub__folder-chip-toggle",
+        text: this.folderChipsExpanded ? "Show fewer" : `+${hiddenCount} more`,
+        attr: { type: "button" },
+      });
+      component.registerDomEvent(expandBtn, "click", () => {
+        this.folderChipsExpanded = !this.folderChipsExpanded;
+        this.rerenderInteractiveSections();
+      });
+    }
   }
 
   private renderTabs(snapshot: BoardSnapshot, component: Component): void {
@@ -1007,11 +1293,10 @@ export class AgentHubView extends ItemView {
     }
     container.empty();
 
+    const scopeTasks = this.getScopeFilteredTasks(snapshot);
     const scopedTasks = this.activeHarnessFilter
-      ? snapshot.tasks.filter(
-          (task) => task.harness === this.activeHarnessFilter,
-        )
-      : snapshot.tasks;
+      ? scopeTasks.filter((task) => task.harness === this.activeHarnessFilter)
+      : scopeTasks;
 
     const tabCountMap: Record<StatusFilter, number> = {
       all: scopedTasks.length,
@@ -1081,6 +1366,7 @@ export class AgentHubView extends ItemView {
       return;
     }
     this.activeFilter = filter;
+    this.resetPagination();
     this.rerenderInteractiveSections();
     this.announce(`Filtered tasks by ${getFilterLabel(filter)}.`);
   }
@@ -1090,11 +1376,14 @@ export class AgentHubView extends ItemView {
       return;
     }
 
+    const settings = this.host.getSettings();
     const filtered = filterAndSortTasks(
       this.snapshot.tasks,
       this.activeFilter,
       this.searchQuery,
       this.activeHarnessFilter,
+      this.taskScopeMode,
+      settings.excludedTags,
     );
 
     this.taskCountEl.setText(
@@ -1110,15 +1399,34 @@ export class AgentHubView extends ItemView {
         cls: "vault-agent-hub__muted-note",
         text:
           this.snapshot.tasks.length === 0
-            ? "No task notes found in the configured task folders."
-            : "No tasks match the current filter or search query.",
+            ? "No matching task notes found in the configured folders."
+            : this.taskScopeMode === "agent-first"
+              ? "No agent or AI-tagged tasks match the current filters. Switch to All tasks to see general status notes."
+              : "No tasks match the current filter or search query.",
       });
+
+      const emptyActions = emptyBox.createDiv({
+        cls: "vault-agent-hub__empty-filter-actions",
+      });
+      if (this.taskScopeMode === "agent-first") {
+        const allBtn = emptyActions.createEl("button", {
+          cls: "vault-agent-hub__button vault-agent-hub__button--compact",
+          text: "Show all tasks",
+          attr: { type: "button" },
+        });
+        component.registerDomEvent(allBtn, "click", () => {
+          this.taskScopeMode = "all";
+          this.resetPagination();
+          void this.host.setTaskScopeMode("all");
+          this.rerenderInteractiveSections();
+        });
+      }
       if (
         this.activeFilter !== "all" ||
         this.activeHarnessFilter.length > 0 ||
         this.searchQuery.trim().length > 0
       ) {
-        const resetBtn = emptyBox.createEl("button", {
+        const resetBtn = emptyActions.createEl("button", {
           cls: "vault-agent-hub__button vault-agent-hub__button--compact",
           text: "Reset filters",
           attr: { type: "button" },
@@ -1130,6 +1438,7 @@ export class AgentHubView extends ItemView {
           if (this.searchInputEl) {
             this.searchInputEl.value = "";
           }
+          this.resetPagination();
           this.rerenderInteractiveSections();
           this.announce("Reset all task filters.");
         });
@@ -1161,8 +1470,19 @@ export class AgentHubView extends ItemView {
 
     for (const status of columnsToRender) {
       const columnTasks = tasks.filter((task) => task.status === status);
+      const page = paginateItems(
+        columnTasks,
+        this.columnLimits[status],
+        KANBAN_COLUMN_PAGE_STEP,
+      );
+
+      const laneClasses = ["vault-agent-hub__lane", `is-${status}`];
+      if (columnTasks.length === 0) {
+        laneClasses.push("is-empty");
+      }
+
       const columnEl = boardEl.createEl("section", {
-        cls: `vault-agent-hub__lane is-${status}`,
+        cls: laneClasses.join(" "),
         attr: { "aria-label": `${getStatusLabel(status)} column` },
       });
 
@@ -1188,14 +1508,29 @@ export class AgentHubView extends ItemView {
         attr: { role: "list" },
       });
 
-      if (columnTasks.length === 0) {
+      if (page.visible.length === 0) {
         laneBody.createEl("p", {
           cls: "vault-agent-hub__lane-empty",
           text: "No tasks",
         });
       } else {
-        for (const task of columnTasks) {
+        for (const task of page.visible) {
           this.renderTaskCard(laneBody, task, component, false);
+        }
+
+        if (page.remaining > 0) {
+          const moreBtn = columnEl.createEl("button", {
+            cls: "vault-agent-hub__lane-more-btn",
+            text: `Show ${page.nextIncrement} more (${page.remaining} remaining)`,
+            attr: {
+              type: "button",
+              "aria-label": `Show ${page.nextIncrement} more ${getStatusLabel(status).toLowerCase()} tasks`,
+            },
+          });
+          component.registerDomEvent(moreBtn, "click", () => {
+            this.columnLimits[status] += KANBAN_COLUMN_PAGE_STEP;
+            this.rerenderInteractiveSections();
+          });
         }
       }
     }
@@ -1206,12 +1541,24 @@ export class AgentHubView extends ItemView {
     tasks: readonly AgentTaskItem[],
     component: Component,
   ): void {
+    const page = paginateItems(tasks, this.listVisibleLimit, LIST_PAGE_STEP);
     const listEl = container.createDiv({
       cls: "vault-agent-hub__compact-list",
       attr: { role: "list" },
     });
-    for (const task of tasks) {
+    for (const task of page.visible) {
       this.renderTaskCard(listEl, task, component, true);
+    }
+    if (page.remaining > 0) {
+      const moreBtn = container.createEl("button", {
+        cls: "vault-agent-hub__lane-more-btn",
+        text: `Show ${page.nextIncrement} more (${page.remaining} remaining)`,
+        attr: { type: "button" },
+      });
+      component.registerDomEvent(moreBtn, "click", () => {
+        this.listVisibleLimit += LIST_PAGE_STEP;
+        this.rerenderInteractiveSections();
+      });
     }
   }
 
@@ -1245,6 +1592,7 @@ export class AgentHubView extends ItemView {
     const statusLabel = getStatusLabel(task.status);
     const priorityLabel = getPriorityLabel(task.priority);
     const harnessClass = getHarnessStyleClass(task.harness);
+    const displayOwner = task.harnessLabel || task.agent;
 
     const cardClasses = ["vault-agent-hub__task-card"];
     if (compact) {
@@ -1259,52 +1607,65 @@ export class AgentHubView extends ItemView {
       attr: { role: "listitem" },
     });
 
-    const showStatusPill = compact || task.source === "checkbox";
-    if (showStatusPill || priorityLabel || task.source === "checkbox") {
-      const topRow = card.createDiv({ cls: "vault-agent-hub__task-card-top" });
-      const badgeGroup = topRow.createDiv({
-        cls: "vault-agent-hub__badge-group",
+    const topRow = card.createDiv({ cls: "vault-agent-hub__task-card-top" });
+    const badgeGroup = topRow.createDiv({
+      cls: "vault-agent-hub__badge-group",
+    });
+
+    if (task.source === "checkbox") {
+      const checkLabel = badgeGroup.createEl("label", {
+        cls: "vault-agent-hub__checkbox-wrap",
+        attr: {
+          "aria-label": `Mark task "${task.title}" as ${task.checked ? "incomplete" : "complete"}`,
+        },
       });
-
-      if (task.source === "checkbox") {
-        const checkLabel = badgeGroup.createEl("label", {
-          cls: "vault-agent-hub__checkbox-wrap",
-          attr: {
-            "aria-label": `Mark task "${task.title}" as ${task.checked ? "incomplete" : "complete"}`,
-          },
-        });
-        const checkbox = checkLabel.createEl("input", {
-          cls: "vault-agent-hub__checkbox",
-          attr: { type: "checkbox" },
-        });
-        checkbox.checked = Boolean(task.checked);
-        component.registerDomEvent(checkbox, "change", () => {
-          void this.handleToggleCheckbox(task, checkbox.checked);
-        });
-        badgeGroup.createSpan({
-          cls: "vault-agent-hub__source-pill",
-          text: "Checkbox",
-        });
-      } else if (compact) {
-        badgeGroup.createSpan({
-          cls: `vault-agent-hub__status-pill is-${task.status}`,
-          text: statusLabel,
-        });
-      }
-
-      if (priorityLabel) {
-        badgeGroup.createSpan({
-          cls: `vault-agent-hub__priority-pill is-${task.priority}`,
-          text: priorityLabel,
-        });
-      }
+      const checkbox = checkLabel.createEl("input", {
+        cls: "vault-agent-hub__checkbox",
+        attr: { type: "checkbox" },
+      });
+      checkbox.checked = Boolean(task.checked);
+      component.registerDomEvent(checkbox, "change", () => {
+        void this.handleToggleCheckbox(task, checkbox.checked);
+      });
+    } else if (compact) {
+      badgeGroup.createSpan({
+        cls: `vault-agent-hub__status-pill is-${task.status}`,
+        text: statusLabel,
+      });
     }
 
+    if (displayOwner) {
+      this.renderHarnessChip(badgeGroup, task.harness, displayOwner);
+    }
+
+    if (priorityLabel) {
+      const priorityBadge = badgeGroup.createSpan({
+        cls: `vault-agent-hub__priority-dot-wrap is-${task.priority}`,
+        attr: {
+          title: `${priorityLabel} priority`,
+          "aria-label": `${priorityLabel} priority`,
+        },
+      });
+      priorityBadge.createSpan({
+        cls: `vault-agent-hub__priority-dot is-${task.priority}`,
+        attr: { "aria-hidden": "true" },
+      });
+      priorityBadge.createSpan({ text: priorityLabel });
+    }
+
+    topRow.createSpan({
+      cls: "vault-agent-hub__time-label",
+      text: formatRelativeTime(task.updatedMs),
+    });
+
     const titleBtn = card.createEl("button", {
-      cls: "vault-agent-hub__task-title-btn",
+      cls: compact
+        ? "vault-agent-hub__task-title-btn"
+        : "vault-agent-hub__task-title-btn is-clamped",
       text: task.title,
       attr: {
         type: "button",
+        title: task.title,
         "aria-label": `Open note ${task.title}`,
       },
     });
@@ -1321,34 +1682,37 @@ export class AgentHubView extends ItemView {
       });
     }
 
-    const metaRow = card.createDiv({ cls: "vault-agent-hub__task-meta" });
-    const displayOwner = task.harnessLabel || task.agent;
-    if (displayOwner) {
-      this.renderHarnessChip(metaRow, task.harness, displayOwner);
-    }
-    if (task.model) {
-      metaRow.createSpan({
-        cls: "vault-agent-hub__meta-pill",
-        text: task.model,
-      });
-    }
-    if (task.effort) {
-      metaRow.createSpan({
-        cls: "vault-agent-hub__meta-pill",
-        text: getEffortLabel(task.effort),
-      });
-    }
-    metaRow.createSpan({
-      cls: "vault-agent-hub__time-label",
-      text: formatRelativeTime(task.updatedMs),
-    });
-
-    if (task.tags.length > 0) {
-      const tagRow = card.createDiv({ cls: "vault-agent-hub__tag-row" });
-      for (const tag of task.tags.slice(0, 3)) {
-        tagRow.createSpan({
+    if (task.model || task.effort || task.tags.length > 0) {
+      const metaRow = card.createDiv({ cls: "vault-agent-hub__task-meta" });
+      if (task.model) {
+        metaRow.createSpan({
+          cls: "vault-agent-hub__meta-pill",
+          text: task.model,
+        });
+      }
+      if (task.effort) {
+        metaRow.createSpan({
+          cls: "vault-agent-hub__meta-pill",
+          text: getEffortLabel(task.effort),
+        });
+      }
+      const visibleTags = task.tags.slice(0, 3);
+      for (const tag of visibleTags) {
+        metaRow.createSpan({
           cls: "vault-agent-hub__tag",
           text: `#${tag}`,
+        });
+      }
+      if (task.tags.length > 3) {
+        metaRow.createSpan({
+          cls: "vault-agent-hub__tag-overflow",
+          text: `+${task.tags.length - 3}`,
+          attr: {
+            title: task.tags
+              .slice(3)
+              .map((tag) => `#${tag}`)
+              .join(" "),
+          },
         });
       }
     }
@@ -1357,8 +1721,12 @@ export class AgentHubView extends ItemView {
       cls: "vault-agent-hub__card-actions",
     });
 
+    const leftActions = actionsRow.createDiv({
+      cls: "vault-agent-hub__card-actions-group",
+    });
+
     if (task.source === "frontmatter") {
-      const select = actionsRow.createEl("select", {
+      const select = leftActions.createEl("select", {
         cls: "vault-agent-hub__status-select",
         attr: {
           "aria-label": `Change status for ${task.title}`,
@@ -1377,10 +1745,30 @@ export class AgentHubView extends ItemView {
         const nextStatus = select.value as TaskStatusCategory;
         void this.handleStatusChange(task, nextStatus);
       });
+
+      const nextStatus = getNextTaskStatus(task.status);
+      if (nextStatus) {
+        const advanceBtn = leftActions.createEl("button", {
+          cls: "vault-agent-hub__icon-btn",
+          attr: {
+            type: "button",
+            "aria-label": `Advance to ${getStatusLabel(nextStatus)}`,
+            "data-tooltip-position": "bottom",
+          },
+        });
+        setIcon(advanceBtn, "arrow-right");
+        component.registerDomEvent(advanceBtn, "click", () => {
+          void this.handleStatusChange(task, nextStatus);
+        });
+      }
     }
 
-    const dispatchBtn = actionsRow.createEl("button", {
-      cls: "vault-agent-hub__button vault-agent-hub__button--compact",
+    const rightActions = actionsRow.createDiv({
+      cls: "vault-agent-hub__card-actions-group",
+    });
+
+    const dispatchBtn = rightActions.createEl("button", {
+      cls: "vault-agent-hub__card-btn",
       attr: {
         type: "button",
         "aria-label": `Dispatch task ${task.title}`,
@@ -1401,6 +1789,21 @@ export class AgentHubView extends ItemView {
         this.host.getSettings().harnesses,
       ).open();
     });
+
+    if (task.folder) {
+      const hideFolderBtn = rightActions.createEl("button", {
+        cls: "vault-agent-hub__icon-btn is-subtle",
+        attr: {
+          type: "button",
+          "aria-label": `Exclude folder ${task.folder}`,
+          "data-tooltip-position": "bottom",
+        },
+      });
+      setIcon(hideFolderBtn, "folder-x");
+      component.registerDomEvent(hideFolderBtn, "click", () => {
+        void this.handleExcludeFolder(task.folder);
+      });
+    }
   }
 
   private renderOutputsSection(
@@ -1533,6 +1936,20 @@ export class AgentHubView extends ItemView {
     await this.refresh(false);
   }
 
+  private async handleRemoveFolderChip(folder: string): Promise<void> {
+    const settings = this.host.getSettings();
+    const nextFolders = removeFolderFromList(settings.taskFolders, folder);
+    await this.host.updateTaskFolders(nextFolders);
+    new Notice(`Removed "${folder}" from task folders.`);
+    this.announce(`Removed folder ${folder} from board.`);
+  }
+
+  private async handleExcludeFolder(folder: string): Promise<void> {
+    await this.host.excludeFolder(folder);
+    new Notice(`Excluded folder "${folder}" from the board.`);
+    this.announce(`Excluded folder ${folder} from board.`);
+  }
+
   private openAutoDetectModal(): void {
     const settings = this.host.getSettings();
     new AutoDetectFoldersModal(
@@ -1542,6 +1959,7 @@ export class AgentHubView extends ItemView {
         await this.host.updateTaskFolders(folders);
         await this.refresh(true);
       },
+      settings.excludedFolderPatterns,
     ).open();
   }
 
