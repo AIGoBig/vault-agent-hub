@@ -94,8 +94,8 @@ export class AgentHubSettingTab extends PluginSettingTab {
             render: (setting) => this.configureOutputFolders(setting),
           },
           {
-            name: "Auto-detect task folders",
-            desc: "Scan your vault metadata to find folders with status notes or task checkboxes.",
+            name: "Auto-detect workspace folders",
+            desc: "Scan your vault metadata to find task folders and recent deliverable output folders.",
             aliases: ["detect", "scan", "discover"],
             render: (setting) => this.configureAutoDetectButton(setting),
           },
@@ -251,9 +251,9 @@ export class AgentHubSettingTab extends PluginSettingTab {
     );
     this.configureAutoDetectButton(
       new Setting(containerEl)
-        .setName("Auto-detect task folders")
+        .setName("Auto-detect workspace folders")
         .setDesc(
-          "Scan your vault metadata to find folders with status notes or task checkboxes.",
+          "Scan your vault metadata to find task folders and recent deliverable output folders.",
         ),
     );
     this.configureIncludeCheckboxes(
@@ -419,8 +419,9 @@ export class AgentHubSettingTab extends PluginSettingTab {
         new AutoDetectFoldersModal(
           this.app,
           this.plugin.settings.taskFolders,
-          async (folders) => {
-            await this.plugin.updateTaskFolders(folders);
+          this.plugin.settings.outputFolders,
+          async ({ taskFolders, outputFolders }) => {
+            await this.plugin.updateDetectedFolders(taskFolders, outputFolders);
             this.refreshTab();
           },
           this.plugin.settings.excludedFolderPatterns,

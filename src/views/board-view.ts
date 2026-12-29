@@ -26,9 +26,11 @@ import {
   KANBAN_COLUMN_PAGE_STEP,
   getNextTaskStatus,
   isAgentTask,
-  matchExcludedFolderPattern,
   paginateItems,
+  partitionConfiguredFolders,
+  partitionKanbanColumns,
   removeFolderFromList,
+  removeFoldersFromList,
 } from "../services/task-filter";
 import {
   createSampleWorkspace,
@@ -55,7 +57,10 @@ export const VIEW_TYPE_AGENT_HUB = "vault-agent-hub-board";
 export interface AgentHubViewHost {
   getSettings(): VaultAgentHubSettings;
   updateTaskFolders(folders: string[]): Promise<void>;
-  excludeFolder(folder: string): Promise<void>;
+  updateDetectedFolders(
+    taskFolders: string[],
+    outputFolders: string[],
+  ): Promise<void>;
   setDefaultViewMode(mode: BoardViewMode): Promise<void>;
   setTaskScopeMode(mode: TaskScopeMode): Promise<void>;
 }
@@ -142,6 +147,7 @@ export class AgentHubView extends ItemView {
   private searchQuery = "";
   private fleetExpanded = false;
   private folderChipsExpanded = false;
+  private hideEmptyColumns = true;
   private columnLimits: Record<TaskStatusCategory, number> =
     createDefaultColumnLimits();
   private listVisibleLimit = DEFAULT_LIST_LIMIT;
@@ -335,7 +341,7 @@ export class AgentHubView extends ItemView {
       cls: "vault-agent-hub__button",
       attr: {
         type: "button",
-        "aria-label": "Auto-detect task folders",
+        "aria-label": "Auto-detect task and output folders",
         "data-tooltip-position": "bottom",
       },
     });
@@ -1211,52 +1217,38 @@ export class AgentHubView extends ItemView {
       text: "Folders",
     });
 
+    const partitioned = partitionConfiguredFolders(
+      folders,
+      (folder) =>
+        this.app.vault.getAbstractFileByPath(normalizePath(folder)) instanceof
+        TFolder,
+      settings.ignoreDailyAndArchiveNotes,
+      settings.excludedFolderPatterns,
+    );
+
+    const { activeFolders, inactiveFolders } = partitioned;
     const shouldTruncate =
-      !this.folderChipsExpanded && folders.length > MAX_COLLAPSED_FOLDER_CHIPS;
-    const visibleFolders = shouldTruncate
-      ? folders.slice(0, MAX_COLLAPSED_FOLDER_CHIPS)
-      : folders;
+      !this.folderChipsExpanded &&
+      activeFolders.length > MAX_COLLAPSED_FOLDER_CHIPS;
+    const visibleActive = shouldTruncate
+      ? activeFolders.slice(0, MAX_COLLAPSED_FOLDER_CHIPS)
+      : activeFolders;
 
-    for (const folder of visibleFolders) {
-      const normalized = normalizePath(folder);
-      const exists =
-        this.app.vault.getAbstractFileByPath(normalized) instanceof TFolder;
-      const isNoiseFiltered =
-        settings.ignoreDailyAndArchiveNotes &&
-        matchExcludedFolderPattern(folder, settings.excludedFolderPatterns) !==
-          null;
-
-      const chipClasses = ["vault-agent-hub__folder-chip"];
-      if (isNoiseFiltered || !exists) {
-        chipClasses.push("is-muted");
-      }
-
+    for (const folder of visibleActive) {
       const chip = container.createDiv({
-        cls: chipClasses.join(" "),
+        cls: "vault-agent-hub__folder-chip",
         attr: { title: folder },
       });
       const folderIcon = chip.createSpan({
         cls: "vault-agent-hub__folder-chip-icon",
         attr: { "aria-hidden": "true" },
       });
-      setIcon(folderIcon, isNoiseFiltered ? "eye-off" : "folder");
+      setIcon(folderIcon, "folder");
 
       chip.createSpan({
         cls: "vault-agent-hub__folder-chip-text",
         text: getShortFolderLabel(folder),
       });
-
-      if (isNoiseFiltered) {
-        chip.createSpan({
-          cls: "vault-agent-hub__folder-chip-state",
-          text: "Filtered",
-        });
-      } else if (!exists) {
-        chip.createSpan({
-          cls: "vault-agent-hub__folder-chip-state",
-          text: "Missing",
-        });
-      }
 
       const removeBtn = chip.createEl("button", {
         cls: "vault-agent-hub__folder-chip-remove",
@@ -1272,8 +1264,8 @@ export class AgentHubView extends ItemView {
       });
     }
 
-    if (folders.length > MAX_COLLAPSED_FOLDER_CHIPS) {
-      const hiddenCount = folders.length - MAX_COLLAPSED_FOLDER_CHIPS;
+    if (activeFolders.length > MAX_COLLAPSED_FOLDER_CHIPS) {
+      const hiddenCount = activeFolders.length - MAX_COLLAPSED_FOLDER_CHIPS;
       const expandBtn = container.createEl("button", {
         cls: "vault-agent-hub__folder-chip-toggle",
         text: this.folderChipsExpanded ? "Show fewer" : `+${hiddenCount} more`,
@@ -1282,6 +1274,41 @@ export class AgentHubView extends ItemView {
       component.registerDomEvent(expandBtn, "click", () => {
         this.folderChipsExpanded = !this.folderChipsExpanded;
         this.rerenderInteractiveSections();
+      });
+    }
+
+    if (inactiveFolders.length > 0) {
+      const hasFiltered = inactiveFolders.some(
+        (entry) => entry.reason === "filtered",
+      );
+      const pillLabel = hasFiltered
+        ? `${inactiveFolders.length} filtered · Clean`
+        : `${inactiveFolders.length} missing · Clean`;
+      const tooltipLines = inactiveFolders.map(
+        (entry) => `• ${entry.folder} (${entry.reason})`,
+      );
+      const tooltip = `Click to remove ${inactiveFolders.length} filtered or missing ${inactiveFolders.length === 1 ? "folder" : "folders"}:\n${tooltipLines.join("\n")}`;
+
+      const cleanBtn = container.createEl("button", {
+        cls: "vault-agent-hub__folder-clean-btn",
+        attr: {
+          type: "button",
+          title: tooltip,
+          "aria-label": `Clean ${inactiveFolders.length} filtered or missing folders`,
+          "data-tooltip-position": "bottom",
+        },
+      });
+      const cleanIcon = cleanBtn.createSpan({
+        cls: "vault-agent-hub__folder-chip-icon",
+        attr: { "aria-hidden": "true" },
+      });
+      setIcon(cleanIcon, "eye-off");
+      cleanBtn.createSpan({ text: pillLabel });
+
+      component.registerDomEvent(cleanBtn, "click", () => {
+        void this.handleCleanInactiveFolders(
+          inactiveFolders.map((entry) => entry.folder),
+        );
       });
     }
   }
@@ -1461,14 +1488,97 @@ export class AgentHubView extends ItemView {
     const columnsToRender: readonly TaskStatusCategory[] =
       this.activeFilter === "all" ? KANBAN_COLUMNS : [this.activeFilter];
 
+    const partition = partitionKanbanColumns(
+      columnsToRender,
+      tasks,
+      this.hideEmptyColumns,
+    );
+
+    if (this.activeFilter === "all" && partition.emptyColumns.length > 0) {
+      const barEl = container.createDiv({
+        cls: "vault-agent-hub__kanban-bar",
+      });
+      const pillsEl = barEl.createDiv({
+        cls: "vault-agent-hub__kanban-bar-pills",
+      });
+
+      if (partition.hiddenEmptyColumns.length > 0) {
+        pillsEl.createSpan({
+          cls: "vault-agent-hub__kanban-bar-label",
+          text: "Hidden empty",
+        });
+        for (const emptyStatus of partition.hiddenEmptyColumns) {
+          const pillBtn = pillsEl.createEl("button", {
+            cls: `vault-agent-hub__empty-lane-pill is-${emptyStatus}`,
+            attr: {
+              type: "button",
+              "aria-label": `Show empty ${getStatusLabel(emptyStatus).toLowerCase()} column`,
+            },
+          });
+          pillBtn.createSpan({
+            cls: `vault-agent-hub__lane-dot is-${emptyStatus}`,
+            attr: { "aria-hidden": "true" },
+          });
+          pillBtn.createSpan({ text: getStatusLabel(emptyStatus) });
+          pillBtn.createSpan({
+            cls: "vault-agent-hub__empty-lane-count",
+            text: "0",
+          });
+          component.registerDomEvent(pillBtn, "click", () => {
+            this.hideEmptyColumns = false;
+            this.rerenderInteractiveSections();
+            this.announce("Expanded empty kanban columns.");
+          });
+        }
+      } else {
+        pillsEl.createSpan({
+          cls: "vault-agent-hub__kanban-bar-label",
+          text: `Showing all ${columnsToRender.length} columns`,
+        });
+      }
+
+      const toggleBtn = barEl.createEl("button", {
+        cls: "vault-agent-hub__kanban-toggle",
+        attr: {
+          type: "button",
+          "aria-pressed": this.hideEmptyColumns ? "false" : "true",
+          "aria-label": this.hideEmptyColumns
+            ? `Show ${partition.emptyColumns.length} empty columns`
+            : "Hide empty columns",
+        },
+      });
+      const toggleIcon = toggleBtn.createSpan({
+        cls: "vault-agent-hub__button-icon",
+        attr: { "aria-hidden": "true" },
+      });
+      setIcon(toggleIcon, this.hideEmptyColumns ? "eye" : "eye-off");
+      toggleBtn.createSpan({
+        text: this.hideEmptyColumns
+          ? `Show empty (${partition.emptyColumns.length})`
+          : "Hide empty",
+      });
+      component.registerDomEvent(toggleBtn, "click", () => {
+        this.hideEmptyColumns = !this.hideEmptyColumns;
+        this.rerenderInteractiveSections();
+        this.announce(
+          this.hideEmptyColumns
+            ? "Collapsed empty kanban columns."
+            : "Showing all kanban columns.",
+        );
+      });
+    }
+
+    const visibleCount = partition.visibleColumns.length;
+    const boardClasses = ["vault-agent-hub__kanban", `is-cols-${visibleCount}`];
+    if (visibleCount === 1) {
+      boardClasses.push("is-single-column");
+    }
+
     const boardEl = container.createDiv({
-      cls:
-        columnsToRender.length === 1
-          ? "vault-agent-hub__kanban is-single-column"
-          : "vault-agent-hub__kanban",
+      cls: boardClasses.join(" "),
     });
 
-    for (const status of columnsToRender) {
+    for (const status of partition.visibleColumns) {
       const columnTasks = tasks.filter((task) => task.status === status);
       const page = paginateItems(
         columnTasks,
@@ -1789,21 +1899,6 @@ export class AgentHubView extends ItemView {
         this.host.getSettings().harnesses,
       ).open();
     });
-
-    if (task.folder) {
-      const hideFolderBtn = rightActions.createEl("button", {
-        cls: "vault-agent-hub__icon-btn is-subtle",
-        attr: {
-          type: "button",
-          "aria-label": `Exclude folder ${task.folder}`,
-          "data-tooltip-position": "bottom",
-        },
-      });
-      setIcon(hideFolderBtn, "folder-x");
-      component.registerDomEvent(hideFolderBtn, "click", () => {
-        void this.handleExcludeFolder(task.folder);
-      });
-    }
   }
 
   private renderOutputsSection(
@@ -1944,10 +2039,23 @@ export class AgentHubView extends ItemView {
     this.announce(`Removed folder ${folder} from board.`);
   }
 
-  private async handleExcludeFolder(folder: string): Promise<void> {
-    await this.host.excludeFolder(folder);
-    new Notice(`Excluded folder "${folder}" from the board.`);
-    this.announce(`Excluded folder ${folder} from board.`);
+  private async handleCleanInactiveFolders(
+    foldersToRemove: readonly string[],
+  ): Promise<void> {
+    const settings = this.host.getSettings();
+    const nextFolders = removeFoldersFromList(
+      settings.taskFolders,
+      foldersToRemove,
+    );
+    const removedCount = settings.taskFolders.length - nextFolders.length;
+    if (removedCount <= 0) {
+      return;
+    }
+    await this.host.updateTaskFolders(nextFolders);
+    new Notice(
+      `Cleaned ${removedCount} filtered or missing ${removedCount === 1 ? "folder" : "folders"}.`,
+    );
+    this.announce(`Cleaned ${removedCount} filtered or missing folders.`);
   }
 
   private openAutoDetectModal(): void {
@@ -1955,8 +2063,9 @@ export class AgentHubView extends ItemView {
     new AutoDetectFoldersModal(
       this.app,
       settings.taskFolders,
-      async (folders) => {
-        await this.host.updateTaskFolders(folders);
+      settings.outputFolders,
+      async ({ taskFolders, outputFolders }) => {
+        await this.host.updateDetectedFolders(taskFolders, outputFolders);
         await this.refresh(true);
       },
       settings.excludedFolderPatterns,

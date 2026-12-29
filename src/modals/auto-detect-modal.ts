@@ -1,27 +1,49 @@
-import { App, Component, Modal, Notice, Setting, TFolder, normalizePath } from "obsidian";
+import {
+  App,
+  Component,
+  Modal,
+  Notice,
+  Setting,
+  TFolder,
+  normalizePath,
+} from "obsidian";
 import {
   DEFAULT_EXCLUDED_FOLDER_PATTERNS,
+  DEFAULT_PLACEHOLDER_OUTPUT_FOLDERS,
   DEFAULT_PLACEHOLDER_TASK_FOLDERS,
   sanitizeRelativeFolder,
 } from "../settings/defaults";
-import { computeInitialAutoDetectSelection } from "../services/folder-detector";
+import {
+  computeInitialAutoDetectSelection,
+  computeInitialOutputFolderSelection,
+} from "../services/folder-detector";
 import {
   classifyNoisePatternReason,
+  cleanPlaceholderOutputFolders,
   cleanPlaceholderTaskFolders,
   matchExcludedFolderPattern,
 } from "../services/task-filter";
-import { detectVaultFolderCandidates } from "../services/vault-scanner";
-import type { FolderCandidate } from "../types";
+import { detectVaultFolderDiscovery } from "../services/vault-scanner";
+import type { FolderCandidate, OutputFolderCandidate } from "../types";
 
-const MAX_VISIBLE_PER_GROUP = 25;
+const MAX_VISIBLE_PER_GROUP = 20;
+
+export interface AutoDetectApplyResult {
+  taskFolders: string[];
+  outputFolders: string[];
+}
 
 export class AutoDetectFoldersModal extends Modal {
-  private readonly currentFolders: readonly string[];
+  private readonly currentTaskFolders: readonly string[];
+  private readonly currentOutputFolders: readonly string[];
   private readonly excludedPatterns: readonly string[];
-  private readonly onApply: (folders: string[]) => Promise<void>;
-  private readonly selected = new Set<string>();
-  private readonly existingFoldersSet = new Set<string>();
-  private candidates: FolderCandidate[] = [];
+  private readonly onApply: (result: AutoDetectApplyResult) => Promise<void>;
+  private readonly selectedTasks = new Set<string>();
+  private readonly selectedOutputs = new Set<string>();
+  private readonly existingTaskFoldersSet = new Set<string>();
+  private readonly existingOutputFoldersSet = new Set<string>();
+  private taskCandidates: FolderCandidate[] = [];
+  private outputCandidates: OutputFolderCandidate[] = [];
   private stalePlaceholderCount = 0;
   private filterQuery = "";
   private isApplying = false;
@@ -35,12 +57,14 @@ export class AutoDetectFoldersModal extends Modal {
 
   constructor(
     app: App,
-    currentFolders: readonly string[],
-    onApply: (folders: string[]) => Promise<void>,
+    currentTaskFolders: readonly string[],
+    currentOutputFolders: readonly string[],
+    onApply: (result: AutoDetectApplyResult) => Promise<void>,
     excludedPatterns: readonly string[] = DEFAULT_EXCLUDED_FOLDER_PATTERNS,
   ) {
     super(app);
-    this.currentFolders = currentFolders;
+    this.currentTaskFolders = currentTaskFolders;
+    this.currentOutputFolders = currentOutputFolders;
     this.excludedPatterns = excludedPatterns;
     this.onApply = onApply;
   }
@@ -53,87 +77,51 @@ export class AutoDetectFoldersModal extends Modal {
     this.modalComponent = new Component();
     this.modalComponent.load();
 
-    contentEl.createEl("h2", { text: "Auto-detect task folders" });
+    contentEl.createEl("h2", { text: "Auto-detect workspace folders" });
     contentEl.createEl("p", {
       cls: "vault-agent-hub-modal__desc",
-      text: "Folders are ranked by agent metadata, tags, and status notes. Daily, archive, and chat folders are grouped separately and left unchecked by default.",
+      text: "Detects task folders (agent metadata, status notes, checkboxes) and optional output folders (recently updated deliverables). Daily, archive, and chat folders are grouped separately and left unchecked.",
     });
 
-    const detected = detectVaultFolderCandidates(
+    const discovery = detectVaultFolderDiscovery(
       this.app,
-      this.currentFolders,
+      this.currentTaskFolders,
+      this.currentOutputFolders,
       this.excludedPatterns,
     );
-    const detectedSet = new Set<string>();
-    for (const item of detected) {
-      detectedSet.add(item.folder);
-      if (item.existsInVault) {
-        this.existingFoldersSet.add(item.folder);
-      }
-    }
 
-    const placeholderSet = new Set(
-      DEFAULT_PLACEHOLDER_TASK_FOLDERS.map((folder) =>
-        sanitizeRelativeFolder(folder),
-      ),
-    );
-    const preservedEmpty: FolderCandidate[] = [];
     this.stalePlaceholderCount = 0;
+    this.taskCandidates = this.mergePreservedTaskFolders(
+      discovery.taskCandidates,
+    );
+    this.outputCandidates = this.mergePreservedOutputFolders(
+      discovery.outputCandidates,
+    );
 
-    for (const rawFolder of this.currentFolders) {
-      const folder = sanitizeRelativeFolder(rawFolder);
-      if (!folder || detectedSet.has(folder)) {
-        continue;
-      }
-      const abstractFile = this.app.vault.getAbstractFileByPath(
-        normalizePath(folder),
-      );
-      const existsInVault = abstractFile instanceof TFolder;
-      if (existsInVault) {
-        this.existingFoldersSet.add(folder);
-      } else if (placeholderSet.has(folder)) {
-        this.stalePlaceholderCount += 1;
-        continue;
-      }
-
-      detectedSet.add(folder);
-      const matchedNoise = matchExcludedFolderPattern(
-        folder,
-        this.excludedPatterns,
-      );
-      preservedEmpty.push({
-        folder,
-        agentNoteCount: 0,
-        statusNoteCount: 0,
-        checkboxTaskCount: 0,
-        markdownCount: 0,
-        dateNamedNoteCount: 0,
-        score: 0,
-        confidence: matchedNoise ? "noise" : "possible",
-        noiseReason: matchedNoise
-          ? classifyNoisePatternReason(matchedNoise)
-          : "",
-        sampleTitles: [],
-        alreadySelected: true,
-        existsInVault,
-      });
+    this.selectedTasks.clear();
+    for (const folder of computeInitialAutoDetectSelection(
+      this.taskCandidates,
+    )) {
+      this.selectedTasks.add(folder);
     }
 
-    this.candidates = [...detected, ...preservedEmpty];
-
-    const initialSelection = computeInitialAutoDetectSelection(this.candidates);
-    this.selected.clear();
-    for (const folder of initialSelection) {
-      this.selected.add(folder);
+    this.selectedOutputs.clear();
+    for (const folder of computeInitialOutputFolderSelection(
+      this.outputCandidates,
+    )) {
+      this.selectedOutputs.add(folder);
     }
 
-    if (this.candidates.length === 0) {
+    const totalCandidates =
+      this.taskCandidates.length + this.outputCandidates.length;
+
+    if (totalCandidates === 0) {
       contentEl.createEl("p", {
         cls: "vault-agent-hub-modal__empty",
-        text: "No folders with agent metadata, status frontmatter, or task checkboxes were detected yet. Create a sample workspace from the board or add folders manually in settings.",
+        text: "No folders with agent metadata, status frontmatter, task checkboxes, or recent output notes were detected yet. Create a sample workspace from the board or add folders manually in settings.",
       });
     } else {
-      if (this.candidates.length > 6) {
+      if (totalCandidates > 6) {
         const filterRow = contentEl.createDiv({
           cls: "vault-agent-hub-modal__filter-row",
         });
@@ -141,7 +129,7 @@ export class AutoDetectFoldersModal extends Modal {
           cls: "vault-agent-hub__search-input",
           attr: {
             type: "search",
-            placeholder: "Filter detected folders or sample titles...",
+            placeholder: "Filter detected task or output folders...",
             "aria-label": "Filter detected folders",
           },
         });
@@ -188,7 +176,7 @@ export class AutoDetectFoldersModal extends Modal {
 
     if (this.filterInputEl) {
       this.filterInputEl.focus();
-    } else if (this.candidates.length > 0) {
+    } else if (totalCandidates > 0) {
       applyBtn.focus();
     } else {
       cancelBtn.focus();
@@ -207,6 +195,125 @@ export class AutoDetectFoldersModal extends Modal {
     this.contentEl.empty();
   }
 
+  private mergePreservedTaskFolders(
+    detected: readonly FolderCandidate[],
+  ): FolderCandidate[] {
+    const detectedSet = new Set<string>();
+    for (const item of detected) {
+      detectedSet.add(item.folder);
+      if (item.existsInVault) {
+        this.existingTaskFoldersSet.add(item.folder);
+      }
+    }
+
+    const placeholderSet = new Set(
+      DEFAULT_PLACEHOLDER_TASK_FOLDERS.map((folder) =>
+        sanitizeRelativeFolder(folder),
+      ),
+    );
+    const preservedEmpty: FolderCandidate[] = [];
+
+    for (const rawFolder of this.currentTaskFolders) {
+      const folder = sanitizeRelativeFolder(rawFolder);
+      if (!folder || detectedSet.has(folder)) {
+        continue;
+      }
+      const abstractFile = this.app.vault.getAbstractFileByPath(
+        normalizePath(folder),
+      );
+      const existsInVault = abstractFile instanceof TFolder;
+      if (existsInVault) {
+        this.existingTaskFoldersSet.add(folder);
+      } else if (placeholderSet.has(folder)) {
+        this.stalePlaceholderCount += 1;
+        continue;
+      }
+
+      detectedSet.add(folder);
+      const matchedNoise = matchExcludedFolderPattern(
+        folder,
+        this.excludedPatterns,
+      );
+      preservedEmpty.push({
+        folder,
+        agentNoteCount: 0,
+        statusNoteCount: 0,
+        checkboxTaskCount: 0,
+        markdownCount: 0,
+        dateNamedNoteCount: 0,
+        score: 0,
+        confidence: matchedNoise ? "noise" : "possible",
+        noiseReason: matchedNoise
+          ? classifyNoisePatternReason(matchedNoise)
+          : "",
+        sampleTitles: [],
+        alreadySelected: true,
+        existsInVault,
+      });
+    }
+
+    return [...detected, ...preservedEmpty];
+  }
+
+  private mergePreservedOutputFolders(
+    detected: readonly OutputFolderCandidate[],
+  ): OutputFolderCandidate[] {
+    const detectedSet = new Set<string>();
+    for (const item of detected) {
+      detectedSet.add(item.folder);
+      if (item.existsInVault) {
+        this.existingOutputFoldersSet.add(item.folder);
+      }
+    }
+
+    const placeholderSet = new Set(
+      DEFAULT_PLACEHOLDER_OUTPUT_FOLDERS.map((folder) =>
+        sanitizeRelativeFolder(folder),
+      ),
+    );
+    const preservedEmpty: OutputFolderCandidate[] = [];
+
+    for (const rawFolder of this.currentOutputFolders) {
+      const folder = sanitizeRelativeFolder(rawFolder);
+      if (!folder || detectedSet.has(folder)) {
+        continue;
+      }
+      const abstractFile = this.app.vault.getAbstractFileByPath(
+        normalizePath(folder),
+      );
+      const existsInVault = abstractFile instanceof TFolder;
+      if (existsInVault) {
+        this.existingOutputFoldersSet.add(folder);
+      } else if (placeholderSet.has(folder)) {
+        this.stalePlaceholderCount += 1;
+        continue;
+      }
+
+      detectedSet.add(folder);
+      const matchedNoise = matchExcludedFolderPattern(
+        folder,
+        this.excludedPatterns,
+      );
+      preservedEmpty.push({
+        folder,
+        recentNoteCount: 0,
+        agentOutputCount: 0,
+        markdownCount: 0,
+        latestMtimeMs: 0,
+        score: 0,
+        confidence: matchedNoise ? "noise" : "possible",
+        noiseReason: matchedNoise
+          ? classifyNoisePatternReason(matchedNoise)
+          : "",
+        sampleTitles: [],
+        alreadySelected: true,
+        existsInVault,
+      });
+    }
+
+    return [...detected, ...preservedEmpty];
+  }
+
   private renderCandidateList(): void {
     if (!this.listContainerEl) {
       return;
@@ -220,8 +327,8 @@ export class AutoDetectFoldersModal extends Modal {
     this.listContainerEl.empty();
 
     const normalizedQuery = this.filterQuery.trim().toLowerCase();
-    const matching = normalizedQuery
-      ? this.candidates.filter(
+    const matchingTasks = normalizedQuery
+      ? this.taskCandidates.filter(
           (item) =>
             item.folder.toLowerCase().includes(normalizedQuery) ||
             item.noiseReason.toLowerCase().includes(normalizedQuery) ||
@@ -229,34 +336,22 @@ export class AutoDetectFoldersModal extends Modal {
               title.toLowerCase().includes(normalizedQuery),
             ),
         )
-      : this.candidates;
+      : this.taskCandidates;
 
-    const recommended = matching.filter(
-      (item) => item.confidence === "recommended",
-    );
-    const possible = matching.filter((item) => item.confidence === "possible");
-    const noise = matching.filter((item) => item.confidence === "noise");
+    const matchingOutputs = normalizedQuery
+      ? this.outputCandidates.filter(
+          (item) =>
+            item.folder.toLowerCase().includes(normalizedQuery) ||
+            item.noiseReason.toLowerCase().includes(normalizedQuery) ||
+            item.sampleTitles.some((title) =>
+              title.toLowerCase().includes(normalizedQuery),
+            ),
+        )
+      : this.outputCandidates;
 
-    if (this.summaryEl) {
-      const parts = [
-        `${this.selected.size} selected`,
-        `${recommended.length} recommended`,
-      ];
-      if (possible.length > 0) {
-        parts.push(`${possible.length} other`);
-      }
-      if (noise.length > 0) {
-        parts.push(`${noise.length} daily or archive`);
-      }
-      if (this.stalePlaceholderCount > 0) {
-        parts.push(
-          `${this.stalePlaceholderCount} unused default paths will be cleaned`,
-        );
-      }
-      this.summaryEl.setText(parts.join(" · "));
-    }
+    this.refreshSummaryText();
 
-    if (matching.length === 0) {
+    if (matchingTasks.length === 0 && matchingOutputs.length === 0) {
       this.listContainerEl.createEl("p", {
         cls: "vault-agent-hub-modal__empty",
         text: "No detected folders match that filter.",
@@ -264,27 +359,61 @@ export class AutoDetectFoldersModal extends Modal {
       return;
     }
 
+    this.renderTaskSection(
+      this.listContainerEl,
+      matchingTasks,
+      normalizedQuery.length > 0,
+    );
+    this.renderOutputSection(
+      this.listContainerEl,
+      matchingOutputs,
+      normalizedQuery.length > 0,
+    );
+  }
+
+  private renderTaskSection(
+    parent: HTMLElement,
+    matching: readonly FolderCandidate[],
+    isFiltering: boolean,
+  ): void {
+    if (matching.length === 0) {
+      return;
+    }
+
+    const sectionEl = parent.createDiv({
+      cls: "vault-agent-hub-modal__section",
+    });
+    const head = sectionEl.createDiv({
+      cls: "vault-agent-hub-modal__section-head",
+    });
+    head.createEl("h3", {
+      cls: "vault-agent-hub-modal__section-title",
+      text: "Task folders",
+    });
+    head.createSpan({
+      cls: "vault-agent-hub-modal__section-count",
+      text: `${this.selectedTasks.size} selected`,
+    });
+
+    const recommended = matching.filter(
+      (item) => item.confidence === "recommended",
+    );
+    const possible = matching.filter((item) => item.confidence === "possible");
+    const noise = matching.filter((item) => item.confidence === "noise");
+
     if (recommended.length > 0) {
-      this.renderCandidateGroup(
-        this.listContainerEl,
-        "Recommended folders",
-        recommended,
-      );
+      this.renderTaskGroup(sectionEl, "Recommended", recommended);
     }
 
     if (possible.length > 0) {
-      this.renderCandidateGroup(
-        this.listContainerEl,
-        "Other task folders",
-        possible,
-      );
+      this.renderTaskGroup(sectionEl, "Other task folders", possible);
     }
 
     if (noise.length > 0) {
-      const detailsEl = this.listContainerEl.createEl("details", {
+      const detailsEl = sectionEl.createEl("details", {
         cls: "vault-agent-hub-modal__details",
       });
-      if (normalizedQuery.length > 0) {
+      if (isFiltering) {
         detailsEl.open = true;
       }
       detailsEl.createEl("summary", {
@@ -295,7 +424,7 @@ export class AutoDetectFoldersModal extends Modal {
         cls: "vault-agent-hub-modal__details-body",
       });
       for (const candidate of noise.slice(0, MAX_VISIBLE_PER_GROUP)) {
-        this.renderCandidateRow(noiseBody, candidate);
+        this.renderTaskRow(noiseBody, candidate);
       }
       if (noise.length > MAX_VISIBLE_PER_GROUP) {
         noiseBody.createEl("p", {
@@ -306,7 +435,90 @@ export class AutoDetectFoldersModal extends Modal {
     }
   }
 
-  private renderCandidateGroup(
+  private renderOutputSection(
+    parent: HTMLElement,
+    matching: readonly OutputFolderCandidate[],
+    isFiltering: boolean,
+  ): void {
+    if (matching.length === 0) {
+      return;
+    }
+
+    const sectionEl = parent.createDiv({
+      cls: "vault-agent-hub-modal__section",
+    });
+    const head = sectionEl.createDiv({
+      cls: "vault-agent-hub-modal__section-head",
+    });
+    head.createEl("h3", {
+      cls: "vault-agent-hub-modal__section-title",
+      text: "Output folders (optional)",
+    });
+    head.createSpan({
+      cls: "vault-agent-hub-modal__section-count",
+      text: `${this.selectedOutputs.size} selected`,
+    });
+
+    const recommended = matching.filter(
+      (item) => item.confidence === "recommended",
+    );
+    const possible = matching.filter((item) => item.confidence === "possible");
+    const noise = matching.filter((item) => item.confidence === "noise");
+
+    if (recommended.length > 0) {
+      this.renderOutputGroup(
+        sectionEl,
+        "Recommended deliverable folders",
+        recommended,
+      );
+    }
+
+    if (possible.length > 0) {
+      const detailsEl = sectionEl.createEl("details", {
+        cls: "vault-agent-hub-modal__details",
+      });
+      if (isFiltering || recommended.length === 0) {
+        detailsEl.open = true;
+      }
+      detailsEl.createEl("summary", {
+        cls: "vault-agent-hub-modal__details-summary",
+        text: `Other recently updated folders (${possible.length})`,
+      });
+      const body = detailsEl.createDiv({
+        cls: "vault-agent-hub-modal__details-body",
+      });
+      for (const candidate of possible.slice(0, MAX_VISIBLE_PER_GROUP)) {
+        this.renderOutputRow(body, candidate);
+      }
+      if (possible.length > MAX_VISIBLE_PER_GROUP) {
+        body.createEl("p", {
+          cls: "vault-agent-hub-modal__meta",
+          text: `Showing top ${MAX_VISIBLE_PER_GROUP} of ${possible.length} folders. Use the search box to narrow down.`,
+        });
+      }
+    }
+
+    if (noise.length > 0) {
+      const detailsEl = sectionEl.createEl("details", {
+        cls: "vault-agent-hub-modal__details",
+      });
+      if (isFiltering) {
+        detailsEl.open = true;
+      }
+      detailsEl.createEl("summary", {
+        cls: "vault-agent-hub-modal__details-summary",
+        text: `Excluded daily and archive folders (${noise.length})`,
+      });
+      const noiseBody = detailsEl.createDiv({
+        cls: "vault-agent-hub-modal__details-body",
+      });
+      for (const candidate of noise.slice(0, MAX_VISIBLE_PER_GROUP)) {
+        this.renderOutputRow(noiseBody, candidate);
+      }
+    }
+  }
+
+  private renderTaskGroup(
     parent: HTMLElement,
     heading: string,
     items: readonly FolderCandidate[],
@@ -314,13 +526,13 @@ export class AutoDetectFoldersModal extends Modal {
     const groupEl = parent.createDiv({
       cls: "vault-agent-hub-modal__group",
     });
-    groupEl.createEl("h3", {
+    groupEl.createEl("h4", {
       cls: "vault-agent-hub-modal__group-title",
       text: `${heading} (${items.length})`,
     });
 
     for (const candidate of items.slice(0, MAX_VISIBLE_PER_GROUP)) {
-      this.renderCandidateRow(groupEl, candidate);
+      this.renderTaskRow(groupEl, candidate);
     }
 
     if (items.length > MAX_VISIBLE_PER_GROUP) {
@@ -331,7 +543,32 @@ export class AutoDetectFoldersModal extends Modal {
     }
   }
 
-  private renderCandidateRow(
+  private renderOutputGroup(
+    parent: HTMLElement,
+    heading: string,
+    items: readonly OutputFolderCandidate[],
+  ): void {
+    const groupEl = parent.createDiv({
+      cls: "vault-agent-hub-modal__group",
+    });
+    groupEl.createEl("h4", {
+      cls: "vault-agent-hub-modal__group-title",
+      text: `${heading} (${items.length})`,
+    });
+
+    for (const candidate of items.slice(0, MAX_VISIBLE_PER_GROUP)) {
+      this.renderOutputRow(groupEl, candidate);
+    }
+
+    if (items.length > MAX_VISIBLE_PER_GROUP) {
+      groupEl.createEl("p", {
+        cls: "vault-agent-hub-modal__meta",
+        text: `Showing top ${MAX_VISIBLE_PER_GROUP} of ${items.length} folders. Use the search box to find more.`,
+      });
+    }
+  }
+
+  private renderTaskRow(
     parent: HTMLElement,
     candidate: FolderCandidate,
   ): void {
@@ -369,12 +606,63 @@ export class AutoDetectFoldersModal extends Modal {
       .setDesc(descParts.join(" · "))
       .addToggle((toggle) =>
         toggle
-          .setValue(this.selected.has(candidate.folder))
+          .setValue(this.selectedTasks.has(candidate.folder))
           .onChange((checked) => {
             if (checked) {
-              this.selected.add(candidate.folder);
+              this.selectedTasks.add(candidate.folder);
             } else {
-              this.selected.delete(candidate.folder);
+              this.selectedTasks.delete(candidate.folder);
+            }
+            this.updateApplyButtonState();
+            this.refreshSummaryText();
+          }),
+      );
+
+    if (candidate.noiseReason) {
+      setting.nameEl.createSpan({
+        cls: "vault-agent-hub-modal__reason-pill",
+        text: candidate.noiseReason,
+      });
+    }
+  }
+
+  private renderOutputRow(
+    parent: HTMLElement,
+    candidate: OutputFolderCandidate,
+  ): void {
+    const descParts: string[] = [];
+    if (candidate.agentOutputCount > 0) {
+      descParts.push(
+        `${candidate.agentOutputCount} agent ${candidate.agentOutputCount === 1 ? "output" : "outputs"}`,
+      );
+    }
+    if (candidate.recentNoteCount > 0) {
+      descParts.push(
+        `${candidate.recentNoteCount} recent ${candidate.recentNoteCount === 1 ? "note" : "notes"} (30d)`,
+      );
+    }
+    if (descParts.length === 0) {
+      if (!candidate.existsInVault) {
+        descParts.push("Folder not found in vault");
+      } else {
+        descParts.push("Currently configured (no recent notes)");
+      }
+    }
+    if (candidate.sampleTitles.length > 0) {
+      descParts.push(`e.g. ${candidate.sampleTitles.join(", ")}`);
+    }
+
+    const setting = new Setting(parent)
+      .setName(candidate.folder)
+      .setDesc(descParts.join(" · "))
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.selectedOutputs.has(candidate.folder))
+          .onChange((checked) => {
+            if (checked) {
+              this.selectedOutputs.add(candidate.folder);
+            } else {
+              this.selectedOutputs.delete(candidate.folder);
             }
             this.updateApplyButtonState();
             this.refreshSummaryText();
@@ -393,18 +681,20 @@ export class AutoDetectFoldersModal extends Modal {
     if (!this.summaryEl) {
       return;
     }
-    const recommended = this.candidates.filter(
+    const recommendedTasks = this.taskCandidates.filter(
       (item) => item.confidence === "recommended",
     ).length;
-    const noise = this.candidates.filter(
-      (item) => item.confidence === "noise",
+    const recommendedOutputs = this.outputCandidates.filter(
+      (item) => item.confidence === "recommended",
     ).length;
     const parts = [
-      `${this.selected.size} selected`,
-      `${recommended} recommended`,
+      `${this.selectedTasks.size} task selected (${recommendedTasks} recommended)`,
+      `${this.selectedOutputs.size} output selected (${recommendedOutputs} recommended)`,
     ];
-    if (noise > 0) {
-      parts.push(`${noise} daily or archive`);
+    if (this.stalePlaceholderCount > 0) {
+      parts.push(
+        `${this.stalePlaceholderCount} unused defaults will be cleaned`,
+      );
     }
     this.summaryEl.setText(parts.join(" · "));
   }
@@ -413,29 +703,37 @@ export class AutoDetectFoldersModal extends Modal {
     if (!this.applyBtnEl) {
       return;
     }
-    const count = this.selected.size;
+    const total = this.selectedTasks.size + this.selectedOutputs.size;
     this.applyBtnEl.setText(
-      count > 0
-        ? `Apply selected folders (${count})`
+      total > 0
+        ? `Apply folders (${this.selectedTasks.size} task, ${this.selectedOutputs.size} output)`
         : "Apply selected folders",
     );
-    this.applyBtnEl.disabled = this.isApplying || count === 0;
+    this.applyBtnEl.disabled = this.isApplying || total === 0;
   }
 
   private async handleApply(): Promise<void> {
     if (this.isApplying) {
       return;
     }
-    const rawNextFolders = this.candidates
-      .map((candidate) => candidate.folder)
-      .filter((folder) => this.selected.has(folder));
 
-    const nextFolders = cleanPlaceholderTaskFolders(
-      rawNextFolders,
-      this.existingFoldersSet,
+    const rawTaskFolders = this.taskCandidates
+      .map((candidate) => candidate.folder)
+      .filter((folder) => this.selectedTasks.has(folder));
+    const nextTaskFolders = cleanPlaceholderTaskFolders(
+      rawTaskFolders,
+      this.existingTaskFoldersSet,
     );
 
-    if (nextFolders.length === 0) {
+    const rawOutputFolders = this.outputCandidates
+      .map((candidate) => candidate.folder)
+      .filter((folder) => this.selectedOutputs.has(folder));
+    const nextOutputFolders = cleanPlaceholderOutputFolders(
+      rawOutputFolders,
+      this.existingOutputFoldersSet,
+    );
+
+    if (nextTaskFolders.length === 0 && nextOutputFolders.length === 0) {
       new Notice("Select at least one folder to apply.");
       return;
     }
@@ -443,8 +741,13 @@ export class AutoDetectFoldersModal extends Modal {
     this.isApplying = true;
     this.updateApplyButtonState();
     try {
-      await this.onApply(nextFolders);
-      new Notice(`Updated task folders (${nextFolders.length} selected).`);
+      await this.onApply({
+        taskFolders: nextTaskFolders,
+        outputFolders: nextOutputFolders,
+      });
+      new Notice(
+        `Updated folders (${nextTaskFolders.length} task, ${nextOutputFolders.length} output).`,
+      );
       this.close();
     } catch {
       new Notice("Unable to save selected folders.");

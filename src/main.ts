@@ -26,7 +26,8 @@ export default class VaultAgentHubPlugin extends Plugin {
       return new AgentHubView(leaf, {
         getSettings: () => this.settings,
         updateTaskFolders: (folders) => this.updateTaskFolders(folders),
-        excludeFolder: (folder) => this.excludeFolder(folder),
+        updateDetectedFolders: (taskFolders, outputFolders) =>
+          this.updateDetectedFolders(taskFolders, outputFolders),
         setDefaultViewMode: (mode) => this.setDefaultViewMode(mode),
         setTaskScopeMode: (mode) => this.setTaskScopeMode(mode),
       });
@@ -62,7 +63,7 @@ export default class VaultAgentHubPlugin extends Plugin {
 
     this.addCommand({
       id: "auto-detect-folders",
-      name: "Auto-detect task folders",
+      name: "Auto-detect workspace folders",
       callback: () => {
         this.openAutoDetectModal();
       },
@@ -91,6 +92,16 @@ export default class VaultAgentHubPlugin extends Plugin {
 
   async updateTaskFolders(folders: string[]): Promise<void> {
     this.settings.taskFolders = [...folders];
+    await this.saveData(this.settings);
+    await this.refreshOpenBoards(false);
+  }
+
+  async updateDetectedFolders(
+    taskFolders: string[],
+    outputFolders: string[],
+  ): Promise<void> {
+    this.settings.taskFolders = [...taskFolders];
+    this.settings.outputFolders = [...outputFolders];
     await this.saveData(this.settings);
     await this.refreshOpenBoards(false);
   }
@@ -179,8 +190,9 @@ export default class VaultAgentHubPlugin extends Plugin {
     new AutoDetectFoldersModal(
       this.app,
       this.settings.taskFolders,
-      async (folders) => {
-        await this.updateTaskFolders(folders);
+      this.settings.outputFolders,
+      async ({ taskFolders, outputFolders }) => {
+        await this.updateDetectedFolders(taskFolders, outputFolders);
         await this.activateBoardView();
         await this.refreshOpenBoards(true);
       },

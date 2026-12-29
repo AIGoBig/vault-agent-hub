@@ -7,6 +7,7 @@ import {
 } from "./checkbox-tasks";
 import {
   aggregateFolderCandidates,
+  aggregateOutputFolderCandidates,
   type FolderFileObservation,
 } from "./folder-detector";
 import {
@@ -39,6 +40,7 @@ import type {
   ExternalAgentStatusSnapshot,
   FolderCandidate,
   HarnessProfile,
+  OutputFolderCandidate,
   TaskPriority,
   TaskStatusCategory,
   VaultAgentHubSettings,
@@ -574,11 +576,12 @@ export async function scanVaultBoard(
   };
 }
 
-export function detectVaultFolderCandidates(
-  app: App,
-  selectedFolders: readonly string[],
-  excludedPatterns: readonly string[] = DEFAULT_EXCLUDED_FOLDER_PATTERNS,
-): FolderCandidate[] {
+export interface VaultFolderDiscovery {
+  taskCandidates: FolderCandidate[];
+  outputCandidates: OutputFolderCandidate[];
+}
+
+function collectVaultFolderObservations(app: App): FolderFileObservation[] {
   const markdownFiles = app.vault.getMarkdownFiles();
   const observations: FolderFileObservation[] = [];
 
@@ -607,17 +610,47 @@ export function detectVaultFolderCandidates(
       folder,
       title,
       basename: file.basename,
+      mtimeMs: file.stat.mtime,
       hasAgentSignal,
       hasStatusFrontmatter: hasStatus,
       checkboxTaskCount: checkboxCount,
     });
   }
 
+  return observations;
+}
+
+export function detectVaultFolderCandidates(
+  app: App,
+  selectedFolders: readonly string[],
+  excludedPatterns: readonly string[] = DEFAULT_EXCLUDED_FOLDER_PATTERNS,
+): FolderCandidate[] {
   return aggregateFolderCandidates(
-    observations,
+    collectVaultFolderObservations(app),
     selectedFolders,
     excludedPatterns,
   );
+}
+
+export function detectVaultFolderDiscovery(
+  app: App,
+  selectedTaskFolders: readonly string[],
+  selectedOutputFolders: readonly string[],
+  excludedPatterns: readonly string[] = DEFAULT_EXCLUDED_FOLDER_PATTERNS,
+): VaultFolderDiscovery {
+  const observations = collectVaultFolderObservations(app);
+  const taskCandidates = aggregateFolderCandidates(
+    observations,
+    selectedTaskFolders,
+    excludedPatterns,
+  );
+  const outputCandidates = aggregateOutputFolderCandidates(
+    observations,
+    selectedOutputFolders,
+    selectedTaskFolders,
+    excludedPatterns,
+  );
+  return { taskCandidates, outputCandidates };
 }
 
 export async function updateTaskFrontmatterStatus(

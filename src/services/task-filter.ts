@@ -1,5 +1,6 @@
 import {
   DEFAULT_EXCLUDED_FOLDER_PATTERNS,
+  DEFAULT_PLACEHOLDER_OUTPUT_FOLDERS,
   DEFAULT_PLACEHOLDER_TASK_FOLDERS,
   sanitizeRelativeFolder,
 } from "../settings/defaults";
@@ -55,6 +56,39 @@ const TASK_FOLDER_SIGNAL_TOKENS = new Set([
   "kanban",
   "backlog",
   "sprint",
+]);
+
+const OUTPUT_FOLDER_SIGNAL_TOKENS = new Set([
+  "output",
+  "outputs",
+  "report",
+  "reports",
+  "summary",
+  "summaries",
+  "deliverable",
+  "deliverables",
+  "artifact",
+  "artifacts",
+  "digest",
+  "digests",
+  "brief",
+  "briefs",
+  "dashboard",
+  "dashboards",
+  "agent",
+  "agents",
+  "agentdashboard",
+  "result",
+  "results",
+  "review",
+  "reviews",
+  "research",
+  "analysis",
+  "产出",
+  "报告",
+  "总结",
+  "交付",
+  "看板",
 ]);
 
 const DAILY_NOISE_PATTERNS = new Set([
@@ -226,6 +260,29 @@ export function hasTaskOrAgentFolderNameSignal(folderPath: string): boolean {
   return false;
 }
 
+export function hasOutputFolderNameSignal(folderPath: string): boolean {
+  const normalized = sanitizeRelativeFolder(folderPath).toLowerCase();
+  if (!normalized) {
+    return false;
+  }
+  for (const segment of normalized.split("/")) {
+    if (OUTPUT_FOLDER_SIGNAL_TOKENS.has(segment)) {
+      return true;
+    }
+    for (const token of splitPathTokens(segment)) {
+      if (OUTPUT_FOLDER_SIGNAL_TOKENS.has(token)) {
+        return true;
+      }
+    }
+    for (const signal of OUTPUT_FOLDER_SIGNAL_TOKENS) {
+      if (!ASCII_ONLY_RE.test(signal) && segment.includes(signal)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function isAgentTag(rawTag: string): boolean {
   const normalized = stripLeadingHash(rawTag);
   if (!normalized) {
@@ -359,14 +416,13 @@ export function shouldIgnoreNotePath(
   return matchExcludedFolderPattern(folderPath, excludedFolderPatterns) !== null;
 }
 
-export function cleanPlaceholderTaskFolders(
+function cleanPlaceholderFolders(
   selectedFolders: readonly string[],
   existingFoldersSet: ReadonlySet<string>,
+  placeholders: readonly string[],
 ): string[] {
   const placeholderSet = new Set(
-    DEFAULT_PLACEHOLDER_TASK_FOLDERS.map((folder) =>
-      sanitizeRelativeFolder(folder),
-    ),
+    placeholders.map((folder) => sanitizeRelativeFolder(folder)),
   );
   const cleaned: string[] = [];
   const seen = new Set<string>();
@@ -389,6 +445,137 @@ export function cleanPlaceholderTaskFolders(
 
   return cleaned.filter(
     (folder) => existingFoldersSet.has(folder) || !placeholderSet.has(folder),
+  );
+}
+
+export function cleanPlaceholderTaskFolders(
+  selectedFolders: readonly string[],
+  existingFoldersSet: ReadonlySet<string>,
+): string[] {
+  return cleanPlaceholderFolders(
+    selectedFolders,
+    existingFoldersSet,
+    DEFAULT_PLACEHOLDER_TASK_FOLDERS,
+  );
+}
+
+export function cleanPlaceholderOutputFolders(
+  selectedFolders: readonly string[],
+  existingFoldersSet: ReadonlySet<string>,
+): string[] {
+  return cleanPlaceholderFolders(
+    selectedFolders,
+    existingFoldersSet,
+    DEFAULT_PLACEHOLDER_OUTPUT_FOLDERS,
+  );
+}
+
+export interface KanbanColumnPartition {
+  visibleColumns: TaskStatusCategory[];
+  hiddenEmptyColumns: TaskStatusCategory[];
+  emptyColumns: TaskStatusCategory[];
+  countsByStatus: Record<TaskStatusCategory, number>;
+}
+
+export function partitionKanbanColumns(
+  columns: readonly TaskStatusCategory[],
+  tasks: readonly Pick<AgentTaskItem, "status">[],
+  hideEmpty: boolean,
+): KanbanColumnPartition {
+  const countsByStatus: Record<TaskStatusCategory, number> = {
+    todo: 0,
+    in_progress: 0,
+    review: 0,
+    blocked: 0,
+    done: 0,
+  };
+
+  for (const task of tasks) {
+    countsByStatus[task.status] += 1;
+  }
+
+  if (columns.length <= 1) {
+    return {
+      visibleColumns: [...columns],
+      hiddenEmptyColumns: [],
+      emptyColumns: columns.filter((status) => countsByStatus[status] === 0),
+      countsByStatus,
+    };
+  }
+
+  const nonEmptyColumns = columns.filter(
+    (status) => countsByStatus[status] > 0,
+  );
+  const emptyColumns = columns.filter((status) => countsByStatus[status] === 0);
+
+  if (hideEmpty && nonEmptyColumns.length > 0 && emptyColumns.length > 0) {
+    return {
+      visibleColumns: nonEmptyColumns,
+      hiddenEmptyColumns: emptyColumns,
+      emptyColumns,
+      countsByStatus,
+    };
+  }
+
+  return {
+    visibleColumns: [...columns],
+    hiddenEmptyColumns: [],
+    emptyColumns,
+    countsByStatus,
+  };
+}
+
+export interface InactiveFolderChipEntry {
+  folder: string;
+  reason: "filtered" | "missing";
+}
+
+export interface PartitionedFolderChips {
+  activeFolders: string[];
+  inactiveFolders: InactiveFolderChipEntry[];
+}
+
+export function partitionConfiguredFolders(
+  folders: readonly string[],
+  folderExists: (folder: string) => boolean,
+  ignoreDailyAndArchiveNotes: boolean,
+  excludedFolderPatterns: readonly string[],
+): PartitionedFolderChips {
+  const activeFolders: string[] = [];
+  const inactiveFolders: InactiveFolderChipEntry[] = [];
+
+  for (const folder of folders) {
+    const isNoiseFiltered =
+      ignoreDailyAndArchiveNotes &&
+      matchExcludedFolderPattern(folder, excludedFolderPatterns) !== null;
+    if (isNoiseFiltered) {
+      inactiveFolders.push({ folder, reason: "filtered" });
+      continue;
+    }
+    if (!folderExists(folder)) {
+      inactiveFolders.push({ folder, reason: "missing" });
+      continue;
+    }
+    activeFolders.push(folder);
+  }
+
+  return { activeFolders, inactiveFolders };
+}
+
+export function removeFoldersFromList(
+  folders: readonly string[],
+  foldersToRemove: readonly string[],
+): string[] {
+  const removalSet = new Set(
+    foldersToRemove
+      .map((folder) => sanitizeRelativeFolder(folder))
+      .filter((folder) => folder.length > 0),
+  );
+  if (removalSet.size === 0) {
+    return [...folders];
+  }
+  return folders.filter(
+    (folder) => !removalSet.has(sanitizeRelativeFolder(folder)),
   );
 }
 

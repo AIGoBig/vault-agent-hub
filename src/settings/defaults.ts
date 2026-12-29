@@ -51,6 +51,11 @@ export const DEFAULT_PLACEHOLDER_TASK_FOLDERS: readonly string[] = [
   "Tasks",
 ];
 
+export const DEFAULT_PLACEHOLDER_OUTPUT_FOLDERS: readonly string[] = [
+  "Agents/Outputs",
+  "Agents",
+];
+
 export const DEFAULT_STATUS_MAPPING: StatusMappingConfig = {
   todo: ["todo", "to-do", "open", "backlog", "queued", "pending", "new"],
   in_progress: [

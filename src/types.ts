@@ -159,6 +159,20 @@ export interface FolderCandidate {
   existsInVault: boolean;
 }
 
+export interface OutputFolderCandidate {
+  folder: string;
+  recentNoteCount: number;
+  agentOutputCount: number;
+  markdownCount: number;
+  latestMtimeMs: number;
+  score: number;
+  confidence: FolderConfidence;
+  noiseReason: string;
+  sampleTitles: string[];
+  alreadySelected: boolean;
+  existsInVault: boolean;
+}
+
 export interface BoardCounts {
   total: number;
   inProgress: number;

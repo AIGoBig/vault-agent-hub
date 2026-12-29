@@ -9,9 +9,10 @@ Vault Agent Hub 是一款轻量、本地优先、桌面与移动端全兼容（`
 ## v0.2.0 核心升级
 
 - **多 Harness 注册表与顶部 Harness Fleet 概览**：内置 9 个常用 Harness 配置（`orca`、`codex`、`antigravity`、`cursor`、`claude-code`、`grok`、`opencode`、`dsh`、`openclaw`），支持启用/停用、自定义默认 `model`、`effort`（`low`/`medium`/`high`）、`cliTemplate` 及新增/删除自定义 Harness。点击顶部 **Harness fleet** 徽章即可筛选下方任务与产出。
-- **智能目录自动探测（Auto-detect folders）**：告别开箱全 `0`！通过 MetadataCache 极速统计全库含 `status` Frontmatter 笔记与 `- [ ]` 待办行的目录并按命中度排序，一键勾选即可立刻呈现已有 Vault 数据。
-- **可选普通笔记 `- [ ]` Checkbox 任务聚合**：新增 `Include checkbox tasks`（默认开启），自动识别配置目录中的复选框任务行与 `#harness/<id>`、`#agent/<name>` 内联标签，并支持在看板直接勾选通过 `Vault.process()` 原子回写 `[ ]` ↔ `[x]`。
-- **Kanban 多列 / List 双视图 + 卡片内改状态 + 新建任务卡**：支持 5 列 Kanban（`Todo` / `In progress` / `Needs review` / `Blocked` / `Done`）与紧凑 List 视图一键切换并记忆；Frontmatter 任务卡支持通过 `FileManager.processFrontMatter()` 直接切换状态并自动更新 `updated`；顶部 `+ New task`（及命令 `Create agent task`）支持一键新建标准任务卡。
+- **Auto-Detect 2.0（任务目录 + 产出目录联合探测）**：通过 MetadataCache 极速扫描（零全库磁盘读取），同时探测 **Task folders**（按 Agent 元数据、状态 Frontmatter 与复选框加权排序并附带示例标题）与可选的 **Output folders**（识别近 30 天有活跃更新的非日记交付目录），同时自动将日记、归档、备份、快照、模板、对话记录降权折叠且默认不勾选。
+- **智能防日记/归档噪声过滤 & Agent-only 筛选**：默认开启 `Ignore daily and archive notes`，自动跳过日期命名笔记（`YYYY-MM-DD`）与可配置的 `Excluded folder patterns` / `Excluded tags`；看板顶部支持 **Agent / AI only** 与 **All tasks** 一键切换，复选框默认仅收集 Agent/AI 相关项；顶部 **Folders** 条会自动把已过滤或缺失的遗留目录合并为单个 **Clean** 胶囊一键清理。
+- **容器响应式 Kanban + 智能折叠空列**：基于 CSS Container Queries（`@container`）按看板自身容器宽度响应，在 Obsidian 左右分栏下自动适配列数、不挤压不截断；Board 模式默认将 0 任务空列（如 `Needs review`、`Blocked`）收折为顶部紧凑胶囊条并支持一键 **Show empty / Hide empty**；配合按列分页与精简单行卡片操作栏（状态切换、`→` 一键推进、`Dispatch`），大库同样流畅清晰。
+- **可选普通笔记 `- [ ]` Checkbox 任务聚合**：新增 `Include checkbox tasks`（默认开启），自动识别配置目录中的复选框任务行与 `#harness/<id>`、`#agent/<name>` 内联标签或 Agent 标题段落，并支持在看板直接勾选通过 `Vault.process()` 原子回写 `[ ]` ↔ `[x]`。
 - **Orca 风格一键 Dispatch Kit**：每张任务卡内置 **Dispatch** 弹窗，可临时确认或覆盖目标 Harness、Model、Effort，支持一键 **Copy prompt**（结构化回写指令）或 **Copy CLI command**（安全单引号转义后的终端启动命令）。
 - **Schema v2 `agent-status.json` 与可选 Orca 伴侣脚本**：状态协议升级支持 `harness`、`model`、`effort` 与安全校验后的 `sessionUrl` 链接（完全向下兼容 v0.1.0 `agent:` 与 Schema v1）。仓库另附独立可选 Node.js 同步脚本（[`companion/sync-orca-status.mjs`](./companion/README.md)），不打入 `main.js`，保持插件零 Node 依赖。
 
@@ -34,7 +35,7 @@ flowchart LR
 
 1. 安装并启用 **Vault Agent Hub**。
 2. 点击左侧 Ribbon 图标，或在命令面板中执行 **Open board**。
-3. **已有笔记的 Vault**：点击 **Auto-detect folders**，勾选命中目录后点击 **Apply selected folders**，即刻展示现有任务。
+3. **已有笔记的 Vault**：点击 **Auto-detect**，同时勾选推荐的 **Task folders** 与可选 **Output folders** 后应用，即刻展示现有任务与近期产出。
 4. **空白 Vault / 试用体验**：点击 **Create sample workspace** 一键生成示例任务卡、复选框清单、产出笔记和 Schema v2 状态文件。
 5. 在 **设置 -> Vault Agent Hub** 中可自由定制目录、9 大内置或自定义 Harness、默认型号与 Effort、CLI 模板和状态别名映射。
 

@@ -6,23 +6,31 @@ import {
 } from "../src/services/checkbox-tasks";
 import {
   aggregateFolderCandidates,
+  aggregateOutputFolderCandidates,
   computeInitialAutoDetectSelection,
+  computeInitialOutputFolderSelection,
 } from "../src/services/folder-detector";
 import {
   extractTaskFromMetadata,
   filterAndSortTasks,
+  normalizeStatus,
 } from "../src/services/frontmatter-parser";
 import {
   DEFAULT_DONE_COLUMN_LIMIT,
   DEFAULT_KANBAN_COLUMN_LIMIT,
   KANBAN_COLUMN_PAGE_STEP,
+  cleanPlaceholderOutputFolders,
   cleanPlaceholderTaskFolders,
   getDefaultColumnLimit,
   getNextTaskStatus,
+  hasOutputFolderNameSignal,
   isDateNamedNote,
   matchExcludedFolderPattern,
   paginateItems,
+  partitionConfiguredFolders,
+  partitionKanbanColumns,
   removeFolderFromList,
+  removeFoldersFromList,
   shouldIgnoreNotePath,
 } from "../src/services/task-filter";
 import {
@@ -453,5 +461,254 @@ void describe("taskScopeMode, excludedTags, pagination, and folder chip helpers"
       "personal",
       "human",
     ]);
+  });
+});
+
+void describe("Round 3B: empty column collapsing, folder chip cleanup, output detection, and status inference", async () => {
+  await it("hides 0-task kanban columns by default in All view and reveals them when toggled", () => {
+    const allColumns = [
+      "todo",
+      "in_progress",
+      "review",
+      "blocked",
+      "done",
+    ] as const;
+    const tasks = [
+      { status: "todo" as const },
+      { status: "todo" as const },
+      { status: "in_progress" as const },
+      { status: "done" as const },
+    ];
+
+    const collapsed = partitionKanbanColumns(allColumns, tasks, true);
+    assert.deepEqual(collapsed.visibleColumns, ["todo", "in_progress", "done"]);
+    assert.deepEqual(collapsed.hiddenEmptyColumns, ["review", "blocked"]);
+    assert.deepEqual(collapsed.emptyColumns, ["review", "blocked"]);
+    assert.equal(collapsed.countsByStatus.todo, 2);
+    assert.equal(collapsed.countsByStatus.review, 0);
+
+    const expanded = partitionKanbanColumns(allColumns, tasks, false);
+    assert.deepEqual(expanded.visibleColumns, [...allColumns]);
+    assert.deepEqual(expanded.hiddenEmptyColumns, []);
+    assert.deepEqual(expanded.emptyColumns, ["review", "blocked"]);
+
+    // Single explicitly selected empty column is never hidden
+    const singleSelected = partitionKanbanColumns(["review"], tasks, true);
+    assert.deepEqual(singleSelected.visibleColumns, ["review"]);
+    assert.deepEqual(singleSelected.hiddenEmptyColumns, []);
+
+    // If every column is empty, keep all columns visible instead of rendering 0 lanes
+    const allEmpty = partitionKanbanColumns(allColumns, [], true);
+    assert.deepEqual(allEmpty.visibleColumns, [...allColumns]);
+    assert.deepEqual(allEmpty.hiddenEmptyColumns, []);
+  });
+
+  await it("partitions active vs filtered/missing folder chips and removes inactive folders in one step", () => {
+    const configured = [
+      "Work/Tasks",
+      "AgentDashboard/queue",
+      "Documents/Dailynote",
+      "Extras/copilot-conversations",
+      "Projects/alpha/历史快照",
+      "Agents/Tasks",
+      "Tasks",
+    ];
+    const existingSet = new Set([
+      "Work/Tasks",
+      "AgentDashboard/queue",
+      "Documents/Dailynote",
+      "Extras/copilot-conversations",
+      "Projects/alpha/历史快照",
+    ]);
+
+    const partitioned = partitionConfiguredFolders(
+      configured,
+      (folder) => existingSet.has(folder),
+      true,
+      DEFAULT_EXCLUDED_FOLDER_PATTERNS,
+    );
+
+    assert.deepEqual(partitioned.activeFolders, [
+      "Work/Tasks",
+      "AgentDashboard/queue",
+    ]);
+    assert.deepEqual(partitioned.inactiveFolders, [
+      { folder: "Documents/Dailynote", reason: "filtered" },
+      { folder: "Extras/copilot-conversations", reason: "filtered" },
+      { folder: "Projects/alpha/历史快照", reason: "filtered" },
+      { folder: "Agents/Tasks", reason: "missing" },
+      { folder: "Tasks", reason: "missing" },
+    ]);
+
+    const cleaned = removeFoldersFromList(
+      configured,
+      partitioned.inactiveFolders.map((entry) => entry.folder),
+    );
+    assert.deepEqual(cleaned, ["Work/Tasks", "AgentDashboard/queue"]);
+  });
+
+  await it("detects recent deliverable output folders, excludes daily/archive noise, and cleans placeholder outputs", () => {
+    const nowMs = Date.UTC(2026, 11, 29, 12, 0, 0);
+    const dayMs = 24 * 60 * 60 * 1000;
+
+    assert.equal(hasOutputFolderNameSignal("AgentDashboard/reports"), true);
+    assert.equal(hasOutputFolderNameSignal("Projects/WeeklySummaries"), false);
+    assert.equal(hasOutputFolderNameSignal("Projects/weekly-summary"), true);
+    assert.equal(hasOutputFolderNameSignal("工作/每周报告"), true);
+
+    const outputCandidates = aggregateOutputFolderCandidates(
+      [
+        {
+          folder: "AgentDashboard/reports",
+          title: "Weekly Agent Digest",
+          basename: "Weekly Agent Digest",
+          mtimeMs: nowMs - 2 * dayMs,
+          hasAgentSignal: true,
+          hasStatusFrontmatter: false,
+          checkboxTaskCount: 0,
+        },
+        {
+          folder: "AgentDashboard/reports",
+          title: "Architecture Summary",
+          basename: "Architecture Summary",
+          mtimeMs: nowMs - 5 * dayMs,
+          hasAgentSignal: false,
+          hasStatusFrontmatter: false,
+          checkboxTaskCount: 0,
+        },
+        {
+          folder: "Research/Deliverables",
+          title: "Benchmark Brief",
+          basename: "Benchmark Brief",
+          mtimeMs: nowMs - 3 * dayMs,
+          hasAgentSignal: false,
+          hasStatusFrontmatter: false,
+          checkboxTaskCount: 0,
+        },
+        {
+          folder: "Notes/General",
+          title: "Meeting scratchpad",
+          basename: "Meeting scratchpad",
+          mtimeMs: nowMs - 4 * dayMs,
+          hasAgentSignal: false,
+          hasStatusFrontmatter: false,
+          checkboxTaskCount: 0,
+        },
+        {
+          folder: "Notes/StaleReports",
+          title: "Old quarterly report",
+          basename: "Old quarterly report",
+          mtimeMs: nowMs - 45 * dayMs,
+          hasAgentSignal: true,
+          hasStatusFrontmatter: false,
+          checkboxTaskCount: 0,
+        },
+        {
+          folder: "Documents/Dailynote",
+          title: "2026-12-28",
+          basename: "2026-12-28",
+          mtimeMs: nowMs - 1 * dayMs,
+          hasAgentSignal: true,
+          hasStatusFrontmatter: false,
+          checkboxTaskCount: 0,
+        },
+        {
+          folder: "Archive/Reports",
+          title: "Archived summary",
+          basename: "Archived summary",
+          mtimeMs: nowMs - 1 * dayMs,
+          hasAgentSignal: true,
+          hasStatusFrontmatter: false,
+          checkboxTaskCount: 0,
+        },
+        {
+          folder: "Work/Tasks",
+          title: "Status task note",
+          basename: "Status task note",
+          mtimeMs: nowMs - 1 * dayMs,
+          hasAgentSignal: true,
+          hasStatusFrontmatter: true,
+          checkboxTaskCount: 0,
+        },
+      ],
+      ["Agents/Outputs"],
+      ["Work/Tasks"],
+      DEFAULT_EXCLUDED_FOLDER_PATTERNS,
+      nowMs,
+      30,
+    );
+
+    const byFolder = new Map(outputCandidates.map((c) => [c.folder, c]));
+
+    // Recommended agent report folder ranks #1
+    assert.equal(outputCandidates[0]?.folder, "AgentDashboard/reports");
+    assert.equal(outputCandidates[0]?.confidence, "recommended");
+    assert.equal(outputCandidates[0]?.agentOutputCount, 1);
+    assert.equal(outputCandidates[0]?.recentNoteCount, 2);
+    assert.deepEqual(outputCandidates[0]?.sampleTitles, [
+      "Weekly Agent Digest",
+      "Architecture Summary",
+    ]);
+
+    // Deliverable-named recent folder is also recommended
+    assert.equal(byFolder.get("Research/Deliverables")?.confidence, "recommended");
+
+    // Plain recent folder without output/agent signals is possible
+    assert.equal(byFolder.get("Notes/General")?.confidence, "possible");
+
+    // Old (>30d), date-named-only, and task-status-only folders are skipped
+    assert.equal(byFolder.has("Notes/StaleReports"), false);
+    assert.equal(byFolder.has("Documents/Dailynote"), false);
+    assert.equal(byFolder.has("Work/Tasks"), false);
+
+    // Archive folder is demoted to noise
+    assert.equal(byFolder.get("Archive/Reports")?.confidence, "noise");
+    assert.equal(
+      byFolder.get("Archive/Reports")?.noiseReason,
+      "Archive or snapshot",
+    );
+
+    // Default initial output selection picks top 2 recommended real folders and skips noise
+    const initialOutputs = computeInitialOutputFolderSelection(outputCandidates);
+    assert.deepEqual(Array.from(initialOutputs), [
+      "AgentDashboard/reports",
+      "Research/Deliverables",
+    ]);
+
+    // Cleans unused default output placeholders when real output folders exist
+    assert.deepEqual(
+      cleanPlaceholderOutputFolders(
+        ["AgentDashboard/reports", "Agents/Outputs", "Agents"],
+        new Set(["AgentDashboard/reports"]),
+      ),
+      ["AgentDashboard/reports"],
+    );
+  });
+
+  await it("infers normalized statuses and advances workflow states consistently", () => {
+    assert.equal(
+      normalizeStatus("in-progress", DEFAULT_SETTINGS.statusMapping),
+      "in_progress",
+    );
+    assert.equal(
+      normalizeStatus("needs_review", DEFAULT_SETTINGS.statusMapping),
+      "review",
+    );
+    assert.equal(
+      normalizeStatus("stuck", DEFAULT_SETTINGS.statusMapping),
+      "blocked",
+    );
+    assert.equal(
+      normalizeStatus("shipped", DEFAULT_SETTINGS.statusMapping),
+      "done",
+    );
+    assert.equal(
+      normalizeStatus("queued", DEFAULT_SETTINGS.statusMapping),
+      "todo",
+    );
+    assert.equal(
+      normalizeStatus(undefined, DEFAULT_SETTINGS.statusMapping),
+      "todo",
+    );
   });
 });
