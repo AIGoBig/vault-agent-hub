@@ -30,6 +30,8 @@ export default class VaultAgentHubPlugin extends Plugin {
           this.updateDetectedFolders(taskFolders, outputFolders),
         setDefaultViewMode: (mode) => this.setDefaultViewMode(mode),
         setTaskScopeMode: (mode) => this.setTaskScopeMode(mode),
+        setRuntimeCollapsed: (collapsed) =>
+          this.setRuntimeCollapsed(collapsed),
       });
     });
 
@@ -113,6 +115,11 @@ export default class VaultAgentHubPlugin extends Plugin {
 
   async setTaskScopeMode(mode: TaskScopeMode): Promise<void> {
     this.settings.taskScopeMode = mode;
+    await this.saveData(this.settings);
+  }
+
+  async setRuntimeCollapsed(collapsed: boolean): Promise<void> {
+    this.settings.runtimeCollapsed = collapsed;
     await this.saveData(this.settings);
   }
 

@@ -54,6 +54,7 @@ export interface VaultAgentHubSettings {
   includeCheckboxTasks: boolean;
   checkboxFilterMode: CheckboxFilterMode;
   taskScopeMode: TaskScopeMode;
+  runtimeCollapsed: boolean;
   ignoreDailyAndArchiveNotes: boolean;
   excludedFolderPatterns: string[];
   excludedTags: string[];

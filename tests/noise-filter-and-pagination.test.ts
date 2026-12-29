@@ -21,6 +21,7 @@ import {
   KANBAN_COLUMN_PAGE_STEP,
   cleanPlaceholderOutputFolders,
   cleanPlaceholderTaskFolders,
+  computeBalancedColumns,
   getDefaultColumnLimit,
   getNextTaskStatus,
   hasOutputFolderNameSignal,
@@ -710,5 +711,21 @@ void describe("Round 3B: empty column collapsing, folder chip cleanup, output de
       normalizeStatus(undefined, DEFAULT_SETTINGS.statusMapping),
       "todo",
     );
+  });
+
+  await it("balances card grid column counts evenly to avoid orphan gaps", () => {
+    // 6 cards with max 4 columns => 2 rows of 3 instead of 4 + 2
+    assert.equal(computeBalancedColumns(6, 4, 3), 3);
+    // 5 cards with max 4 columns => 2 rows of 3 + 2
+    assert.equal(computeBalancedColumns(5, 4, 3), 3);
+    // 4 cards with max 4 columns => single row of 4
+    assert.equal(computeBalancedColumns(4, 4, 3), 4);
+    // 6 cards with max 6 columns => single row of 6
+    assert.equal(computeBalancedColumns(6, 6, 3), 6);
+    // Clamps to minColumns / maxColumns and handles 0 or non-finite input safely
+    assert.equal(computeBalancedColumns(2, 4, 3), 3);
+    assert.equal(computeBalancedColumns(2, 2, 3), 2);
+    assert.equal(computeBalancedColumns(0, 4, 3), 3);
+    assert.equal(computeBalancedColumns(Number.NaN, 4, 2), 2);
   });
 });

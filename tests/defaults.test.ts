@@ -97,6 +97,12 @@ void describe("settings defaults and normalization", async () => {
     const fromNull = normalizeSettings(null);
     assert.deepEqual(fromNull.taskFolders, DEFAULT_SETTINGS.taskFolders);
     assert.equal(fromNull.harnesses.length, 9);
+    assert.equal(fromNull.runtimeCollapsed, false);
+
+    const collapsed = normalizeSettings({ runtimeCollapsed: true });
+    assert.equal(collapsed.runtimeCollapsed, true);
+    const invalidCollapsed = normalizeSettings({ runtimeCollapsed: "yes" });
+    assert.equal(invalidCollapsed.runtimeCollapsed, false);
   });
 
   await it("sanitizes folder paths, harness IDs, and deduplicates lists", () => {

@@ -626,3 +626,23 @@ export function removeFolderFromList(
   const target = sanitizeRelativeFolder(folderToRemove);
   return folders.filter((folder) => sanitizeRelativeFolder(folder) !== target);
 }
+
+/**
+ * Pick a column count that fills rows as evenly as possible so the last row of
+ * a card grid never leaves a large empty gap (e.g. 6 cards at max 4 columns
+ * renders as 3 + 3 instead of 4 + 2).
+ */
+export function computeBalancedColumns(
+  count: number,
+  maxColumns: number,
+  minColumns = 1,
+): number {
+  const max = Math.max(1, Math.floor(maxColumns));
+  const min = Math.min(max, Math.max(1, Math.floor(minColumns)));
+  if (!Number.isFinite(count) || count <= 0) {
+    return min;
+  }
+  const rows = Math.ceil(count / max);
+  const balanced = Math.ceil(count / rows);
+  return Math.min(max, Math.max(min, balanced));
+}

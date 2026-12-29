@@ -188,6 +188,7 @@ export const DEFAULT_SETTINGS: VaultAgentHubSettings = {
   includeCheckboxTasks: true,
   checkboxFilterMode: "agent-only",
   taskScopeMode: "all",
+  runtimeCollapsed: false,
   ignoreDailyAndArchiveNotes: true,
   excludedFolderPatterns: [...DEFAULT_EXCLUDED_FOLDER_PATTERNS],
   excludedTags: [...DEFAULT_EXCLUDED_TAGS],
@@ -500,6 +501,7 @@ export function createDefaultSettings(): VaultAgentHubSettings {
     includeCheckboxTasks: DEFAULT_SETTINGS.includeCheckboxTasks,
     checkboxFilterMode: DEFAULT_SETTINGS.checkboxFilterMode,
     taskScopeMode: DEFAULT_SETTINGS.taskScopeMode,
+    runtimeCollapsed: DEFAULT_SETTINGS.runtimeCollapsed,
     ignoreDailyAndArchiveNotes: DEFAULT_SETTINGS.ignoreDailyAndArchiveNotes,
     excludedFolderPatterns: [...DEFAULT_EXCLUDED_FOLDER_PATTERNS],
     excludedTags: [...DEFAULT_EXCLUDED_TAGS],
@@ -570,6 +572,10 @@ export function normalizeSettings(raw: unknown): VaultAgentHubSettings {
       raw.taskScopeMode,
       defaults.taskScopeMode,
     ),
+    runtimeCollapsed:
+      typeof raw.runtimeCollapsed === "boolean"
+        ? raw.runtimeCollapsed
+        : defaults.runtimeCollapsed,
     ignoreDailyAndArchiveNotes:
       typeof raw.ignoreDailyAndArchiveNotes === "boolean"
         ? raw.ignoreDailyAndArchiveNotes
