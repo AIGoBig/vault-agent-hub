@@ -1,4 +1,6 @@
-import { DEFAULT_STATUS_MAPPING } from "../settings/defaults";
+import { DEFAULT_HARNESSES, DEFAULT_STATUS_MAPPING } from "../settings/defaults";
+import { sanitizeSafeUrl } from "./dispatch-kit";
+import { normalizeEffort, resolveHarness } from "./harness-registry";
 import type {
   AgentOutputItem,
   AgentRunState,
@@ -6,6 +8,7 @@ import type {
   BoardCounts,
   ExternalAgentStatusEntry,
   ExternalAgentStatusSnapshot,
+  HarnessProfile,
   StatusFilter,
   StatusMappingConfig,
   TaskPriority,
@@ -101,6 +104,23 @@ export function normalizeStatus(
   return "todo";
 }
 
+export function statusCategoryToFrontmatterValue(
+  status: TaskStatusCategory,
+): string {
+  switch (status) {
+    case "todo":
+      return "todo";
+    case "in_progress":
+      return "in-progress";
+    case "review":
+      return "needs-review";
+    case "blocked":
+      return "blocked";
+    case "done":
+      return "done";
+  }
+}
+
 export function normalizePriority(raw: unknown): TaskPriority {
   if (typeof raw !== "string" && typeof raw !== "number") {
     return "none";
@@ -185,16 +205,21 @@ export function extractTaskFromMetadata(
   frontmatter: Record<string, unknown> | undefined,
   mapping: StatusMappingConfig = DEFAULT_STATUS_MAPPING,
   inlineTags: readonly string[] = [],
+  harnesses: readonly HarnessProfile[] = DEFAULT_HARNESSES,
 ): AgentTaskItem {
   const title = extractStringField(frontmatter, ["title", "name"]) || file.basename;
   const statusRaw = extractStringField(frontmatter, ["status", "state"]);
   const status = normalizeStatus(statusRaw, mapping);
+  const rawHarness = extractStringField(frontmatter, ["harness"]);
   const agent = extractStringField(frontmatter, [
     "agent",
     "owner",
     "assignee",
     "runner",
   ]);
+  const resolvedHarness = resolveHarness(rawHarness, agent, harnesses);
+  const model = extractStringField(frontmatter, ["model"]);
+  const effort = normalizeEffort(frontmatter?.effort);
   const priority = normalizePriority(frontmatter?.priority);
   const updatedMs = parseTimestampMs(
     frontmatter?.updated ?? frontmatter?.updated_at ?? frontmatter?.modified,
@@ -208,12 +233,18 @@ export function extractTaskFromMetadata(
   const tags = parseTags(frontmatter?.tags ?? frontmatter?.tag, inlineTags);
 
   return {
+    id: file.path,
+    source: "frontmatter",
     path: file.path,
     title,
     folder: file.folder,
     statusRaw: statusRaw || status,
     status,
     agent,
+    harness: resolvedHarness.id,
+    harnessLabel: resolvedHarness.label,
+    model,
+    effort,
     priority,
     updatedMs,
     summary,
@@ -225,14 +256,18 @@ export function extractOutputFromMetadata(
   file: VaultFileMeta,
   frontmatter: Record<string, unknown> | undefined,
   inlineTags: readonly string[] = [],
+  harnesses: readonly HarnessProfile[] = DEFAULT_HARNESSES,
 ): AgentOutputItem {
   const title = extractStringField(frontmatter, ["title", "name"]) || file.basename;
+  const rawHarness = extractStringField(frontmatter, ["harness"]);
   const agent = extractStringField(frontmatter, [
     "agent",
     "author",
     "source_agent",
     "owner",
   ]);
+  const resolvedHarness = resolveHarness(rawHarness, agent, harnesses);
+  const model = extractStringField(frontmatter, ["model"]);
   const summary = extractStringField(frontmatter, ["summary", "description"]);
   const tags = parseTags(frontmatter?.tags ?? frontmatter?.tag, inlineTags);
 
@@ -241,6 +276,9 @@ export function extractOutputFromMetadata(
     title,
     folder: file.folder,
     agent,
+    harness: resolvedHarness.id,
+    harnessLabel: resolvedHarness.label,
+    model,
     mtimeMs: file.mtimeMs,
     summary,
     tags,
@@ -252,16 +290,39 @@ export function normalizeAgentRunState(raw: unknown): AgentRunState {
     return "unknown";
   }
   const token = normalizeToken(raw).replace(/[\s_]+/g, "-");
-  if (token === "running" || token === "active" || token === "working" || token === "busy") {
+  if (
+    token === "running" ||
+    token === "active" ||
+    token === "working" ||
+    token === "busy" ||
+    token === "in-progress"
+  ) {
     return "running";
   }
-  if (token === "idle" || token === "ready" || token === "standby" || token === "ok") {
+  if (
+    token === "idle" ||
+    token === "ready" ||
+    token === "standby" ||
+    token === "ok" ||
+    token === "done"
+  ) {
     return "idle";
   }
-  if (token === "blocked" || token === "waiting" || token === "paused" || token === "needs-input") {
+  if (
+    token === "blocked" ||
+    token === "waiting" ||
+    token === "paused" ||
+    token === "needs-input" ||
+    token === "needs-you"
+  ) {
     return "blocked";
   }
-  if (token === "error" || token === "failed" || token === "offline" || token === "crashed") {
+  if (
+    token === "error" ||
+    token === "failed" ||
+    token === "offline" ||
+    token === "crashed"
+  ) {
     return "error";
   }
   return "unknown";
@@ -270,6 +331,7 @@ export function normalizeAgentRunState(raw: unknown): AgentRunState {
 function parseSingleAgentEntry(
   rawEntry: unknown,
   fallbackName: string,
+  harnesses: readonly HarnessProfile[],
 ): ExternalAgentStatusEntry | null {
   if (!isRecord(rawEntry)) {
     return null;
@@ -287,6 +349,12 @@ function parseSingleAgentEntry(
   const parsedMs = updatedAt ? Date.parse(updatedAt) : Number.NaN;
   const updatedMs = Number.isFinite(parsedMs) ? parsedMs : null;
   const note = extractStringField(rawEntry, ["note", "message", "summary"]);
+  const rawHarness = extractStringField(rawEntry, ["harness"]);
+  const resolvedHarness = resolveHarness(rawHarness, name, harnesses);
+  const model = extractStringField(rawEntry, ["model"]);
+  const effort = normalizeEffort(rawEntry.effort);
+  const rawUrl = extractStringField(rawEntry, ["sessionUrl", "session_url", "url"]);
+  const sessionUrl = sanitizeSafeUrl(rawUrl);
 
   return {
     name,
@@ -295,12 +363,17 @@ function parseSingleAgentEntry(
     updatedAt,
     updatedMs,
     note,
+    harness: resolvedHarness.id,
+    model,
+    effort,
+    sessionUrl,
   };
 }
 
 export function parseExternalAgentStatusJson(
   rawText: string,
   sourcePath: string,
+  harnesses: readonly HarnessProfile[] = DEFAULT_HARNESSES,
 ): ExternalAgentStatusSnapshot {
   let parsed: unknown;
   try {
@@ -308,6 +381,7 @@ export function parseExternalAgentStatusJson(
   } catch {
     return {
       sourcePath,
+      schemaVersion: 1,
       exists: true,
       parseError: "Invalid JSON syntax in status file.",
       updatedAt: "",
@@ -317,27 +391,37 @@ export function parseExternalAgentStatusJson(
 
   const agents: ExternalAgentStatusEntry[] = [];
   let updatedAt = "";
+  let schemaVersion = 1;
 
   if (Array.isArray(parsed)) {
     for (let i = 0; i < parsed.length; i += 1) {
-      const entry = parseSingleAgentEntry(parsed[i], `Agent ${i + 1}`);
+      const entry = parseSingleAgentEntry(parsed[i], `Agent ${i + 1}`, harnesses);
       if (entry) {
         agents.push(entry);
       }
     }
   } else if (isRecord(parsed)) {
     updatedAt = extractStringField(parsed, ["updatedAt", "updated_at", "updated"]);
+    if (typeof parsed.schemaVersion === "number" && parsed.schemaVersion >= 2) {
+      schemaVersion = parsed.schemaVersion;
+    } else if (typeof parsed.version === "number" && parsed.version >= 2) {
+      schemaVersion = parsed.version;
+    }
     const rawAgents = parsed.agents;
     if (Array.isArray(rawAgents)) {
       for (let i = 0; i < rawAgents.length; i += 1) {
-        const entry = parseSingleAgentEntry(rawAgents[i], `Agent ${i + 1}`);
+        const entry = parseSingleAgentEntry(
+          rawAgents[i],
+          `Agent ${i + 1}`,
+          harnesses,
+        );
         if (entry) {
           agents.push(entry);
         }
       }
     } else if (isRecord(rawAgents)) {
       for (const [key, value] of Object.entries(rawAgents)) {
-        const entry = parseSingleAgentEntry(value, key);
+        const entry = parseSingleAgentEntry(value, key, harnesses);
         if (entry) {
           agents.push(entry);
         }
@@ -345,6 +429,7 @@ export function parseExternalAgentStatusJson(
     } else {
       return {
         sourcePath,
+        schemaVersion,
         exists: true,
         parseError: "Expected an agents array or map in status file.",
         updatedAt,
@@ -354,6 +439,7 @@ export function parseExternalAgentStatusJson(
   } else {
     return {
       sourcePath,
+      schemaVersion: 1,
       exists: true,
       parseError: "Expected a JSON object or array in status file.",
       updatedAt: "",
@@ -361,8 +447,16 @@ export function parseExternalAgentStatusJson(
     };
   }
 
+  if (
+    schemaVersion === 1 &&
+    agents.some((entry) => entry.harness || entry.model || entry.effort || entry.sessionUrl)
+  ) {
+    schemaVersion = 2;
+  }
+
   return {
     sourcePath,
+    schemaVersion,
     exists: true,
     parseError: null,
     updatedAt,
@@ -374,12 +468,20 @@ export function filterAndSortTasks(
   tasks: readonly AgentTaskItem[],
   filter: StatusFilter,
   query: string,
+  harnessFilter = "",
 ): AgentTaskItem[] {
   const normalizedQuery = query.trim().toLowerCase();
+  const normalizedHarness = harnessFilter.trim().toLowerCase();
 
   return tasks
     .filter((task) => {
       if (filter !== "all" && task.status !== filter) {
+        return false;
+      }
+      if (
+        normalizedHarness.length > 0 &&
+        task.harness.toLowerCase() !== normalizedHarness
+      ) {
         return false;
       }
       if (normalizedQuery.length === 0) {
@@ -388,6 +490,10 @@ export function filterAndSortTasks(
       const haystack = [
         task.title,
         task.agent,
+        task.harness,
+        task.harnessLabel,
+        task.model,
+        task.effort,
         task.summary,
         task.statusRaw,
         task.folder,

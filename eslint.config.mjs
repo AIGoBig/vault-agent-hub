@@ -9,6 +9,7 @@ export default defineConfig([
       "main.js",
       "*.mjs",
       "scripts/**",
+      "companion/**",
       "coverage/**",
     ],
   },

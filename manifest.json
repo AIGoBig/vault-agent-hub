@@ -1,7 +1,7 @@
 {
   "id": "vault-agent-hub",
   "name": "Vault Agent Hub",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "minAppVersion": "1.8.0",
   "description": "Track AI agent tasks, runs, and recent outputs across your vault in one unified board.",
   "author": "AIGoBig",

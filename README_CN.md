@@ -2,31 +2,31 @@
 
 [English](./README.md) | **简体中文**
 
-在统一看板中追踪 Vault 内的 AI Agent 任务、运行状态与近期产出。
+在统一看板中追踪 Vault 内的 AI Agent 任务、多 Harness 运行状态与近期产出。
 
-Vault Agent Hub 是一款轻量、本地优先、桌面与移动端全兼容（`isDesktopOnly: false`）的插件，专为在 Markdown 知识库中与 AI 编程或研究型 Agent（如 Claude Code、Codex、OpenClaw 或自定义脚本）协作的用户设计。
+Vault Agent Hub 是一款轻量、本地优先、桌面与移动端全兼容（`isDesktopOnly: false`）的插件，专为在 Markdown 知识库中协同使用多种 AI Agent Harness（如 Orca、Codex、Antigravity、Cursor、Claude Code、Grok CLI、OpenCode、DeepSeek Harness、OpenClaw 或自定义执行器）的用户设计。
 
-## 核心特性
+## v0.2.0 核心升级
 
-- **统一 Agent 看板视图**：通过左侧 Ribbon 图标或命令面板中的 `Open board` 一键打开。
-- **顶部 KPI 总览条**：直观展示总任务数、进行中（In progress）、待处理与待审核（Todo & review）、已完成（Done）以及近 7 天（可配置）的 Agent 产出笔记数。
-- **基于 Frontmatter 的任务卡片板**：自动扫描配置目录中的 Markdown 笔记，归一化常见状态与优先级字段，支持按状态标签页筛选（`All` / `In progress` / `Todo` / `Needs review` / `Blocked` / `Done`）与按标题、Agent、摘要、标签即时搜索，点击卡片直接打开原笔记。
-- **可选只读运行状态协议（`agent-status.json`）**：支持配置一个 Vault 相对路径的 JSON 文件，实时展示各 Agent 的运行状态徽章（`Running` / `Idle` / `Blocked` / `Error`）、当前任务与更新时间；文件不存在时静默隐藏不报错。
-- **最近产出列表（Recent outputs）**：自动按修改时间列出产出目录中的最新 Markdown 文档，显示所属 Agent、相对时间与摘要，支持一键打开。
-- **10 秒上手体验**：当配置目录尚不存在或为空时，展示清晰的空状态引导卡片与一键 **Create sample workspace** 按钮，在不覆盖已有文件的前提下自动生成示例任务、产出笔记和状态 JSON。
-- **桌面与移动端全兼容**：零 Node.js 依赖、零外部网络请求、完整键盘导航（`Tab` / `Enter` / `Space` 与标签页方向键）、无障碍 ARIA 标签，以及基于 Obsidian CSS 变量的亮色/暗色主题无缝适配。
+- **多 Harness 注册表与顶部 Harness Fleet 概览**：内置 9 个常用 Harness 配置（`orca`、`codex`、`antigravity`、`cursor`、`claude-code`、`grok`、`opencode`、`dsh`、`openclaw`），支持启用/停用、自定义默认 `model`、`effort`（`low`/`medium`/`high`）、`cliTemplate` 及新增/删除自定义 Harness。点击顶部 **Harness fleet** 徽章即可筛选下方任务与产出。
+- **智能目录自动探测（Auto-detect folders）**：告别开箱全 `0`！通过 MetadataCache 极速统计全库含 `status` Frontmatter 笔记与 `- [ ]` 待办行的目录并按命中度排序，一键勾选即可立刻呈现已有 Vault 数据。
+- **可选普通笔记 `- [ ]` Checkbox 任务聚合**：新增 `Include checkbox tasks`（默认开启），自动识别配置目录中的复选框任务行与 `#harness/<id>`、`#agent/<name>` 内联标签，并支持在看板直接勾选通过 `Vault.process()` 原子回写 `[ ]` ↔ `[x]`。
+- **Kanban 多列 / List 双视图 + 卡片内改状态 + 新建任务卡**：支持 5 列 Kanban（`Todo` / `In progress` / `Needs review` / `Blocked` / `Done`）与紧凑 List 视图一键切换并记忆；Frontmatter 任务卡支持通过 `FileManager.processFrontMatter()` 直接切换状态并自动更新 `updated`；顶部 `+ New task`（及命令 `Create agent task`）支持一键新建标准任务卡。
+- **Orca 风格一键 Dispatch Kit**：每张任务卡内置 **Dispatch** 弹窗，可临时确认或覆盖目标 Harness、Model、Effort，支持一键 **Copy prompt**（结构化回写指令）或 **Copy CLI command**（安全单引号转义后的终端启动命令）。
+- **Schema v2 `agent-status.json` 与可选 Orca 伴侣脚本**：状态协议升级支持 `harness`、`model`、`effort` 与安全校验后的 `sessionUrl` 链接（完全向下兼容 v0.1.0 `agent:` 与 Schema v1）。仓库另附独立可选 Node.js 同步脚本（[`companion/sync-orca-status.mjs`](./companion/README.md)），不打入 `main.js`，保持插件零 Node 依赖。
 
 ## 数据流架构
 
 ```mermaid
 flowchart LR
-  A["任务目录<br/>(Markdown Frontmatter)"] --> S["Vault 扫描器<br/>(Vault + MetadataCache API)"]
+  A["任务目录<br/>(Frontmatter + Checkbox)"] --> S["Vault 扫描器<br/>(Vault + MetadataCache API)"]
   B["产出目录<br/>(近期交付笔记)"] --> S
-  C["可选状态 JSON<br/>(Agents/agent-status.json)"] --> S
+  C["可选状态 JSON v1/v2<br/>(Agents/agent-status.json)"] --> S
+  D["可选伴侣脚本<br/>(companion/sync-orca-status.mjs)"] -.-> C
   S --> V["Agent Hub 看板 (ItemView)"]
+  V --> F["Harness Fleet 筛选条"]
   V --> K["KPI 总览条"]
-  V --> R["Agent 运行状态徽章"]
-  V --> T["可筛选任务卡片"]
+  V --> T["Kanban / List 任务卡片<br/>(+ 改状态 + Dispatch Kit)"]
   V --> O["最近产出列表"]
 ```
 
@@ -34,18 +34,21 @@ flowchart LR
 
 1. 安装并启用 **Vault Agent Hub**。
 2. 点击左侧 Ribbon 图标，或在命令面板中执行 **Open board**。
-3. 若你的 Vault 尚未创建 `Agents/Tasks` 或 `Agents/Outputs` 目录，点击 **Create sample workspace** 即可生成示例工作区并立即体验完整看板。
-4. 在 **设置 -> Vault Agent Hub** 中可自由调整扫描目录、自动刷新与去抖间隔、产出统计窗口以及自定义状态别名映射。
+3. **已有笔记的 Vault**：点击 **Auto-detect folders**，勾选命中目录后点击 **Apply selected folders**，即刻展示现有任务。
+4. **空白 Vault / 试用体验**：点击 **Create sample workspace** 一键生成示例任务卡、复选框清单、产出笔记和 Schema v2 状态文件。
+5. 在 **设置 -> Vault Agent Hub** 中可自由定制目录、9 大内置或自定义 Harness、默认型号与 Effort、CLI 模板和状态别名映射。
 
-## 标准 Frontmatter 约定
+## 标准 Frontmatter 约定（v0.2.0，完全兼容 v0.1.0）
 
-位于配置 **Task folders**（默认 `Agents/Tasks`、`Tasks`）中的任意 Markdown 笔记都会被自动识别。未填写 Frontmatter 时会自动归入 `todo` 并使用文件修改时间。
+位于配置 **Task folders**（默认 `Agents/Tasks`、`Tasks`）中的 Markdown 笔记会被自动索引。旧版仅填写 `agent:` 的笔记会自动按别名匹配到对应 Harness，未命中时保留原名称展示。
 
 ```yaml
 ---
 title: Audit weekly research digest
 status: in-progress
-agent: Research Agent
+harness: claude-code
+model: claude-sonnet-4
+effort: high
 priority: high
 updated: 2026-04-01T10:30:00Z
 summary: Synthesizing 14 paper summaries into a concise reading brief.
@@ -59,68 +62,61 @@ tags:
 | --- | --- | --- |
 | `title` | `title`、`name` | 文件名（不含扩展名） |
 | `status` | `status`、`state` | `todo` |
-| `agent` | `agent`、`owner`、`assignee`、`runner` | 不显示 |
+| `harness` | `harness`，或按别名自动匹配的 `agent`/`owner`/`assignee`/`runner` | 不归属 |
+| `model` | `model` | 不显示 |
+| `effort` | `effort`（`low` / `medium` / `high`） | 不显示 |
 | `priority` | `priority`（`high`/`p0`/`p1`/`urgent`、`medium`/`normal`/`p2`、`low`/`p3`） | 不显示 |
 | `updated` | `updated`、`updated_at`、`modified` | 文件修改时间（`mtime`） |
 | `summary` | `summary`、`description`、`next_step` | 不显示 |
 | `tags` | `tags`、`tag` 及正文内联 `#tags` | 空 |
 
-默认状态分组（可在设置中自定义别名）：
-- **Todo**：`todo`, `to-do`, `open`, `backlog`, `queued`, `pending`, `new`
-- **In progress**：`in-progress`, `in_progress`, `in progress`, `doing`, `active`, `running`, `wip`, `working`
-- **Needs review**：`review`, `needs-review`, `needs_review`, `needs review`, `waiting`, `qa`, `verify`, `approval`
-- **Blocked**：`blocked`, `stuck`, `error`, `failed`, `on-hold`, `paused`
-- **Done**：`done`, `completed`, `complete`, `closed`, `resolved`, `shipped`
+### 内联 Checkbox 任务写法
 
-## 可选 `agent-status.json` 状态协议
+开启 **Include checkbox tasks** 后，配置任务目录中的复选框行会被自动聚合到看板：
 
-如需在看板顶部展示外部 Agent 的实时运行状态，只需让任意外部工具或脚本向配置的 **Status file path**（默认 `Agents/agent-status.json`）写入简洁 JSON。该文件为只读可选协议，不存在时看板会自动隐藏状态条且不会报错。
+```markdown
+- [ ] Verify release artifacts #harness/codex #qa
+- [x] Sync folder index #agent/claude-code #docs
+```
+
+## 可选 `agent-status.json` 状态协议（Schema v2）
+
+任意外部工具或脚本向配置的 **Status file path**（默认 `Agents/agent-status.json`）写入 JSON 即可驱动顶部实时状态徽章；向下兼容 Schema v1，文件不存在时静默隐藏不报错。
 
 ```json
 {
+  "schemaVersion": 2,
   "updatedAt": "2026-04-01T12:00:00Z",
   "agents": [
     {
-      "name": "Claude Code",
+      "name": "Research Worker",
+      "harness": "claude-code",
+      "model": "claude-sonnet-4",
+      "effort": "high",
       "state": "running",
-      "task": "Refactor markdown frontmatter parser",
-      "updatedAt": "2026-04-01T11:58:00Z"
+      "task": "Audit weekly research digest",
+      "updatedAt": "2026-04-01T11:58:00Z",
+      "sessionUrl": "https://github.com/example/repo/pull/42"
     },
     {
-      "name": "Codex",
+      "name": "Release Builder",
+      "harness": "codex",
+      "model": "gpt-5.3-codex",
+      "effort": "high",
       "state": "idle",
       "task": "Waiting for next review batch",
       "updatedAt": "2026-04-01T11:40:00Z"
-    },
-    {
-      "name": "OpenClaw",
-      "state": "blocked",
-      "task": "Needs human approval on draft brief",
-      "updatedAt": "2026-04-01T11:25:00Z"
     }
   ]
 }
 ```
 
-支持的状态值：`running`（`active`/`working`/`busy`）、`idle`（`ready`/`standby`/`ok`）、`blocked`（`waiting`/`paused`/`needs-input`）、`error`（`failed`/`offline`/`crashed`）。同样兼容对象字典形式（`{ "agents": { "Codex": { ... } } }`）与顶层数组形式（`[ ... ]`）。
+### 可选 Orca 状态同步伴侣脚本
 
-### 外部工具写入示例（Claude Code / Codex / OpenClaw / Shell 脚本）
+如果你在本机使用 Orca，可参考 [`companion/README.md`](./companion/README.md) 定期把 `orca bot work list` 与 `orca bot item list` 同步为 Schema v2 JSON：
 
 ```bash
-# 在本地 Hook 或自动化脚本中将 VAULT_DIR 替换为你的 Vault 路径
-cat <<EOF > "$VAULT_DIR/Agents/agent-status.json"
-{
-  "updatedAt": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")",
-  "agents": [
-    {
-      "name": "Claude Code",
-      "state": "running",
-      "task": "Drafting release checklist",
-      "updatedAt": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
-    }
-  ]
-}
-EOF
+node companion/sync-orca-status.mjs --vault "/path/to/your/vault" --output "Agents/agent-status.json"
 ```
 
 ## 安装方式

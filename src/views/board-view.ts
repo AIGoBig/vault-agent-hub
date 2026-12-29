@@ -1,4 +1,7 @@
 import { Component, ItemView, Notice, TFile, WorkspaceLeaf, setIcon } from "obsidian";
+import { AutoDetectFoldersModal } from "../modals/auto-detect-modal";
+import { CreateTaskModal } from "../modals/create-task-modal";
+import { DispatchTaskModal } from "../modals/dispatch-modal";
 import {
   filterAndSortTasks,
   formatRelativeTime,
@@ -6,17 +9,23 @@ import {
   getPriorityLabel,
   getStatusLabel,
 } from "../services/frontmatter-parser";
+import { getEffortLabel } from "../services/harness-registry";
 import {
   createSampleWorkspace,
   isPathRelevantToSettings,
   scanVaultBoard,
+  toggleCheckboxTaskInVault,
+  updateTaskFrontmatterStatus,
 } from "../services/vault-scanner";
 import type {
   AgentOutputItem,
   AgentTaskItem,
   BoardSnapshot,
+  BoardViewMode,
   ExternalAgentStatusSnapshot,
+  HarnessFleetItem,
   StatusFilter,
+  TaskStatusCategory,
   VaultAgentHubSettings,
 } from "../types";
 
@@ -24,12 +33,22 @@ export const VIEW_TYPE_AGENT_HUB = "vault-agent-hub-board";
 
 export interface AgentHubViewHost {
   getSettings(): VaultAgentHubSettings;
+  updateTaskFolders(folders: string[]): Promise<void>;
+  setDefaultViewMode(mode: BoardViewMode): Promise<void>;
 }
 
 const FILTER_ORDER: readonly StatusFilter[] = [
   "all",
   "in_progress",
   "todo",
+  "review",
+  "blocked",
+  "done",
+];
+
+const KANBAN_COLUMNS: readonly TaskStatusCategory[] = [
+  "todo",
+  "in_progress",
   "review",
   "blocked",
   "done",
@@ -45,28 +64,32 @@ function getFilterLabel(filter: StatusFilter): string {
 export class AgentHubView extends ItemView {
   private readonly host: AgentHubViewHost;
   private activeFilter: StatusFilter = "all";
+  private activeHarnessFilter = "";
+  private viewMode: BoardViewMode = "board";
   private searchQuery = "";
   private snapshot: BoardSnapshot | null = null;
   private debounceTimer: number | null = null;
   private renderComponent: Component | null = null;
 
-  private rootEl: HTMLElement | null = null;
   private liveRegionEl: HTMLElement | null = null;
+  private fleetContainerEl: HTMLElement | null = null;
   private statusStripContainerEl: HTMLElement | null = null;
   private kpiContainerEl: HTMLElement | null = null;
   private emptyContainerEl: HTMLElement | null = null;
   private mainGridEl: HTMLElement | null = null;
   private tabsContainerEl: HTMLElement | null = null;
+  private viewSwitchContainerEl: HTMLElement | null = null;
+  private harnessFilterChipEl: HTMLElement | null = null;
   private taskCountEl: HTMLElement | null = null;
-  private taskListEl: HTMLElement | null = null;
+  private taskContainerEl: HTMLElement | null = null;
   private outputCountEl: HTMLElement | null = null;
   private outputListEl: HTMLElement | null = null;
   private searchInputEl: HTMLInputElement | null = null;
-  private clearSearchBtnEl: HTMLButtonElement | null = null;
 
   constructor(leaf: WorkspaceLeaf, host: AgentHubViewHost) {
     super(leaf);
     this.host = host;
+    this.viewMode = host.getSettings().defaultViewMode;
   }
 
   getViewType(): string {
@@ -82,6 +105,7 @@ export class AgentHubView extends ItemView {
   }
 
   async onOpen(): Promise<void> {
+    this.viewMode = this.host.getSettings().defaultViewMode;
     this.contentEl.empty();
     this.contentEl.addClass("view-type-vault-agent-hub");
     this.buildShell();
@@ -112,7 +136,6 @@ export class AgentHubView extends ItemView {
 
   private buildShell(): void {
     const root = this.contentEl.createDiv({ cls: "vault-agent-hub" });
-    this.rootEl = root;
 
     this.liveRegionEl = root.createDiv({
       cls: "vault-agent-hub__sr-only",
@@ -129,7 +152,7 @@ export class AgentHubView extends ItemView {
     });
     headingGroup.createEl("p", {
       cls: "vault-agent-hub__eyebrow",
-      text: "Workspace overview",
+      text: "Multi-harness workspace",
     });
     headingGroup.createEl("h1", {
       cls: "vault-agent-hub__title",
@@ -137,12 +160,49 @@ export class AgentHubView extends ItemView {
     });
     headingGroup.createEl("p", {
       cls: "vault-agent-hub__subtitle",
-      text: "Track agent tasks, runtime status, and recent vault outputs in one board.",
+      text: "Track agent tasks, harnesses, runtime status, and recent vault outputs in one board.",
     });
 
     const headerActions = header.createDiv({
       cls: "vault-agent-hub__header-actions",
     });
+
+    const newTaskBtn = headerActions.createEl("button", {
+      cls: "vault-agent-hub__button is-primary",
+      attr: {
+        type: "button",
+        "aria-label": "Create agent task",
+        "data-tooltip-position": "bottom",
+      },
+    });
+    const newTaskIcon = newTaskBtn.createSpan({
+      cls: "vault-agent-hub__button-icon",
+      attr: { "aria-hidden": "true" },
+    });
+    setIcon(newTaskIcon, "plus");
+    newTaskBtn.createSpan({ text: "New task" });
+    this.registerDomEvent(newTaskBtn, "click", () => {
+      this.openCreateTaskModal();
+    });
+
+    const detectBtn = headerActions.createEl("button", {
+      cls: "vault-agent-hub__button",
+      attr: {
+        type: "button",
+        "aria-label": "Auto-detect task folders",
+        "data-tooltip-position": "bottom",
+      },
+    });
+    const detectIcon = detectBtn.createSpan({
+      cls: "vault-agent-hub__button-icon",
+      attr: { "aria-hidden": "true" },
+    });
+    setIcon(detectIcon, "folder-search");
+    detectBtn.createSpan({ text: "Auto-detect folders" });
+    this.registerDomEvent(detectBtn, "click", () => {
+      this.openAutoDetectModal();
+    });
+
     const refreshBtn = headerActions.createEl("button", {
       cls: "vault-agent-hub__button",
       attr: {
@@ -161,6 +221,7 @@ export class AgentHubView extends ItemView {
       void this.refresh(true);
     });
 
+    this.fleetContainerEl = root.createDiv();
     this.statusStripContainerEl = root.createDiv();
     this.kpiContainerEl = root.createDiv();
     this.emptyContainerEl = root.createDiv();
@@ -175,12 +236,23 @@ export class AgentHubView extends ItemView {
     const tasksHead = tasksPanel.createDiv({
       cls: "vault-agent-hub__panel-head",
     });
-    tasksHead.createEl("h2", {
+    const tasksTitleGroup = tasksHead.createDiv({
+      cls: "vault-agent-hub__panel-title-group",
+    });
+    tasksTitleGroup.createEl("h2", {
       cls: "vault-agent-hub__panel-title",
       text: "Tasks",
     });
-    this.taskCountEl = tasksHead.createSpan({
+    this.taskCountEl = tasksTitleGroup.createSpan({
       cls: "vault-agent-hub__panel-count",
+    });
+
+    this.viewSwitchContainerEl = tasksHead.createDiv({
+      cls: "vault-agent-hub__view-switch",
+      attr: {
+        role: "group",
+        "aria-label": "View mode",
+      },
     });
 
     const toolbar = tasksPanel.createDiv({ cls: "vault-agent-hub__toolbar" });
@@ -192,12 +264,16 @@ export class AgentHubView extends ItemView {
       },
     });
 
+    this.harnessFilterChipEl = toolbar.createDiv({
+      cls: "vault-agent-hub__active-filter-row",
+    });
+
     const searchRow = toolbar.createDiv({ cls: "vault-agent-hub__search-row" });
     const searchInput = searchRow.createEl("input", {
       cls: "vault-agent-hub__search-input",
       attr: {
         type: "search",
-        placeholder: "Search by title, agent, summary, or tag...",
+        placeholder: "Search by title, harness, model, summary, or tag...",
         "aria-label": "Search tasks",
       },
     });
@@ -213,26 +289,22 @@ export class AgentHubView extends ItemView {
       },
     });
     clearBtn.hidden = true;
-    this.clearSearchBtnEl = clearBtn;
 
     this.registerDomEvent(searchInput, "input", () => {
       this.searchQuery = searchInput.value;
       clearBtn.hidden = this.searchQuery.trim().length === 0;
-      this.renderTasksSection();
+      this.rerenderInteractiveSections();
     });
 
     this.registerDomEvent(clearBtn, "click", () => {
       this.searchQuery = "";
       searchInput.value = "";
       clearBtn.hidden = true;
-      this.renderTasksSection();
+      this.rerenderInteractiveSections();
       searchInput.focus();
     });
 
-    this.taskListEl = tasksPanel.createDiv({
-      cls: "vault-agent-hub__task-list",
-      attr: { role: "list" },
-    });
+    this.taskContainerEl = tasksPanel.createDiv();
 
     const outputsPanel = mainGrid.createEl("section", {
       cls: "vault-agent-hub__panel",
@@ -318,12 +390,105 @@ export class AgentHubView extends ItemView {
       return;
     }
     const component = this.resetRenderComponent();
+    this.renderHarnessFleet(this.snapshot.fleet, component);
     this.renderExternalStatus(this.snapshot.externalStatus);
     this.renderKpis(this.snapshot);
     this.renderEmptyState(this.snapshot, component);
+    this.renderViewSwitch(component);
     this.renderTabs(this.snapshot, component);
+    this.renderActiveHarnessChip(component);
     this.renderTasksSection(component);
     this.renderOutputsSection(this.snapshot, component);
+  }
+
+  private rerenderInteractiveSections(): void {
+    if (!this.snapshot) {
+      return;
+    }
+    const component = this.resetRenderComponent();
+    this.renderHarnessFleet(this.snapshot.fleet, component);
+    this.renderEmptyState(this.snapshot, component);
+    this.renderViewSwitch(component);
+    this.renderTabs(this.snapshot, component);
+    this.renderActiveHarnessChip(component);
+    this.renderTasksSection(component);
+    this.renderOutputsSection(this.snapshot, component);
+  }
+
+  private renderHarnessFleet(
+    fleet: readonly HarnessFleetItem[],
+    component: Component,
+  ): void {
+    const container = this.fleetContainerEl;
+    if (!container) {
+      return;
+    }
+    container.empty();
+    if (fleet.length === 0) {
+      return;
+    }
+
+    const section = container.createEl("section", {
+      cls: "vault-agent-hub__fleet",
+      attr: { "aria-label": "Harness fleet" },
+    });
+    const head = section.createDiv({ cls: "vault-agent-hub__fleet-head" });
+    head.createEl("h2", {
+      cls: "vault-agent-hub__status-strip-title",
+      text: "Harness fleet",
+    });
+    head.createSpan({
+      cls: "vault-agent-hub__status-strip-meta",
+      text: "Click a harness to filter tasks",
+    });
+
+    const list = section.createDiv({ cls: "vault-agent-hub__fleet-list" });
+    for (const item of fleet) {
+      const isSelected = this.activeHarnessFilter === item.harnessId;
+      const pill = list.createEl("button", {
+        cls: isSelected
+          ? `vault-agent-hub__fleet-pill is-selected is-state-${item.runState}`
+          : `vault-agent-hub__fleet-pill is-state-${item.runState}`,
+        attr: {
+          type: "button",
+          "aria-pressed": isSelected ? "true" : "false",
+          "aria-label": `Filter by ${item.name}, ${item.activeTaskCount} active tasks, ${item.recentOutputCount} recent outputs`,
+          "data-tooltip-position": "bottom",
+        },
+      });
+
+      pill.createSpan({
+        cls: "vault-agent-hub__agent-dot",
+        attr: { "aria-hidden": "true" },
+      });
+      pill.createSpan({
+        cls: "vault-agent-hub__fleet-name",
+        text: item.name,
+      });
+
+      if (item.runState !== "none") {
+        pill.createSpan({
+          cls: "vault-agent-hub__agent-state",
+          text: getAgentStateLabel(item.runState),
+        });
+      }
+
+      pill.createSpan({
+        cls: "vault-agent-hub__fleet-counts",
+        text: `${item.activeTaskCount} active · ${item.recentOutputCount} out`,
+      });
+
+      component.registerDomEvent(pill, "click", () => {
+        this.activeHarnessFilter =
+          this.activeHarnessFilter === item.harnessId ? "" : item.harnessId;
+        this.rerenderInteractiveSections();
+        this.announce(
+          this.activeHarnessFilter
+            ? `Filtered tasks by harness ${item.name}.`
+            : "Cleared harness filter.",
+        );
+      });
+    }
   }
 
   private renderExternalStatus(status: ExternalAgentStatusSnapshot): void {
@@ -349,7 +514,10 @@ export class AgentHubView extends ItemView {
       text: "Runtime status",
     });
 
-    const metaParts: string[] = [status.sourcePath];
+    const metaParts: string[] = [
+      status.sourcePath,
+      `Schema v${status.schemaVersion}`,
+    ];
     if (status.updatedAt) {
       const parsed = Date.parse(status.updatedAt);
       if (Number.isFinite(parsed)) {
@@ -394,6 +562,18 @@ export class AgentHubView extends ItemView {
         cls: "vault-agent-hub__agent-state",
         text: getAgentStateLabel(agent.state),
       });
+      if (agent.model) {
+        badge.createSpan({
+          cls: "vault-agent-hub__meta-pill",
+          text: agent.model,
+        });
+      }
+      if (agent.effort) {
+        badge.createSpan({
+          cls: "vault-agent-hub__meta-pill",
+          text: getEffortLabel(agent.effort),
+        });
+      }
       if (agent.task) {
         badge.createSpan({
           cls: "vault-agent-hub__agent-task",
@@ -404,6 +584,18 @@ export class AgentHubView extends ItemView {
         badge.createSpan({
           cls: "vault-agent-hub__status-strip-meta",
           text: formatRelativeTime(agent.updatedMs),
+        });
+      }
+      if (agent.sessionUrl) {
+        badge.createEl("a", {
+          cls: "vault-agent-hub__session-link",
+          text: "Open session",
+          attr: {
+            href: agent.sessionUrl,
+            rel: "noopener noreferrer",
+            target: "_blank",
+            "aria-label": `Open session for ${agent.name}`,
+          },
         });
       }
     }
@@ -514,7 +706,7 @@ export class AgentHubView extends ItemView {
 
     card.createEl("p", {
       cls: "vault-agent-hub__empty-desc",
-      text: "Create a starter workspace with sample agent tasks, recent outputs, and a status file, or point the plugin to existing folders in plugin settings.",
+      text: "Auto-detect existing folders in your vault that already contain status notes or task checkboxes, or generate a sample workspace to explore the board right away.",
     });
 
     const folderInfo = [
@@ -529,8 +721,27 @@ export class AgentHubView extends ItemView {
     });
 
     const actions = card.createDiv({ cls: "vault-agent-hub__empty-actions" });
-    const createBtn = actions.createEl("button", {
+
+    const detectBtn = actions.createEl("button", {
       cls: "vault-agent-hub__button is-primary",
+      attr: {
+        type: "button",
+        "aria-label": "Auto-detect folders in vault",
+        "data-tooltip-position": "bottom",
+      },
+    });
+    const detectIcon = detectBtn.createSpan({
+      cls: "vault-agent-hub__button-icon",
+      attr: { "aria-hidden": "true" },
+    });
+    setIcon(detectIcon, "folder-search");
+    detectBtn.createSpan({ text: "Auto-detect folders" });
+    component.registerDomEvent(detectBtn, "click", () => {
+      this.openAutoDetectModal();
+    });
+
+    const createBtn = actions.createEl("button", {
+      cls: "vault-agent-hub__button",
       attr: {
         type: "button",
         "aria-label": "Create sample workspace",
@@ -549,6 +760,87 @@ export class AgentHubView extends ItemView {
     });
   }
 
+  private renderViewSwitch(component: Component): void {
+    const container = this.viewSwitchContainerEl;
+    if (!container) {
+      return;
+    }
+    container.empty();
+
+    const modes: Array<{ id: BoardViewMode; label: string; icon: string }> = [
+      { id: "board", label: "Board", icon: "columns-3" },
+      { id: "list", label: "List", icon: "list" },
+    ];
+
+    for (const mode of modes) {
+      const isActive = this.viewMode === mode.id;
+      const btn = container.createEl("button", {
+        cls: isActive
+          ? "vault-agent-hub__view-btn is-active"
+          : "vault-agent-hub__view-btn",
+        attr: {
+          type: "button",
+          "aria-pressed": isActive ? "true" : "false",
+          "aria-label": `Switch to ${mode.label.toLowerCase()} view`,
+          "data-tooltip-position": "bottom",
+        },
+      });
+      const iconSpan = btn.createSpan({
+        cls: "vault-agent-hub__button-icon",
+        attr: { "aria-hidden": "true" },
+      });
+      setIcon(iconSpan, mode.icon);
+      btn.createSpan({ text: mode.label });
+
+      component.registerDomEvent(btn, "click", () => {
+        if (this.viewMode === mode.id) {
+          return;
+        }
+        this.viewMode = mode.id;
+        void this.host.setDefaultViewMode(mode.id);
+        this.rerenderInteractiveSections();
+        this.announce(`Switched to ${mode.label.toLowerCase()} view.`);
+      });
+    }
+  }
+
+  private renderActiveHarnessChip(component: Component): void {
+    const container = this.harnessFilterChipEl;
+    if (!container) {
+      return;
+    }
+    container.empty();
+    if (!this.activeHarnessFilter) {
+      container.hidden = true;
+      return;
+    }
+
+    container.hidden = false;
+    const matched = this.snapshot?.fleet.find(
+      (item) => item.harnessId === this.activeHarnessFilter,
+    );
+    const label = matched ? matched.name : this.activeHarnessFilter;
+
+    container.createSpan({
+      cls: "vault-agent-hub__status-strip-meta",
+      text: `Filtered by harness: ${label}`,
+    });
+
+    const clearBtn = container.createEl("button", {
+      cls: "vault-agent-hub__button vault-agent-hub__button--compact",
+      text: "Show all harnesses",
+      attr: {
+        type: "button",
+        "aria-label": "Clear harness filter",
+      },
+    });
+    component.registerDomEvent(clearBtn, "click", () => {
+      this.activeHarnessFilter = "";
+      this.rerenderInteractiveSections();
+      this.announce("Cleared harness filter.");
+    });
+  }
+
   private renderTabs(snapshot: BoardSnapshot, component: Component): void {
     const container = this.tabsContainerEl;
     if (!container) {
@@ -556,16 +848,20 @@ export class AgentHubView extends ItemView {
     }
     container.empty();
 
-    const tabCountMap: Record<StatusFilter, number> = {
-      all: snapshot.counts.total,
-      in_progress: snapshot.counts.inProgress,
-      todo: snapshot.counts.todo,
-      review: snapshot.counts.review,
-      blocked: snapshot.counts.blocked,
-      done: snapshot.counts.done,
-    };
+    const scopedTasks = this.activeHarnessFilter
+      ? snapshot.tasks.filter(
+          (task) => task.harness === this.activeHarnessFilter,
+        )
+      : snapshot.tasks;
 
-    const tabButtons: HTMLButtonElement[] = [];
+    const tabCountMap: Record<StatusFilter, number> = {
+      all: scopedTasks.length,
+      in_progress: scopedTasks.filter((t) => t.status === "in_progress").length,
+      todo: scopedTasks.filter((t) => t.status === "todo").length,
+      review: scopedTasks.filter((t) => t.status === "review").length,
+      blocked: scopedTasks.filter((t) => t.status === "blocked").length,
+      done: scopedTasks.filter((t) => t.status === "done").length,
+    };
 
     for (let index = 0; index < FILTER_ORDER.length; index += 1) {
       const filter = FILTER_ORDER[index];
@@ -599,7 +895,7 @@ export class AgentHubView extends ItemView {
           evt.preventDefault();
           const delta = evt.key === "ArrowRight" ? 1 : -1;
           const nextIndex =
-            (index + delta + tabButtons.length) % tabButtons.length;
+            (index + delta + FILTER_ORDER.length) % FILTER_ORDER.length;
           const nextFilter = FILTER_ORDER[nextIndex];
           this.selectFilter(nextFilter);
           const refreshedButtons =
@@ -609,8 +905,6 @@ export class AgentHubView extends ItemView {
           refreshedButtons?.[nextIndex]?.focus();
         }
       });
-
-      tabButtons.push(tab);
     }
   }
 
@@ -619,36 +913,29 @@ export class AgentHubView extends ItemView {
       return;
     }
     this.activeFilter = filter;
-    if (!this.snapshot) {
-      return;
-    }
-    const component = this.resetRenderComponent();
-    this.renderEmptyState(this.snapshot, component);
-    this.renderTabs(this.snapshot, component);
-    this.renderTasksSection(component);
-    this.renderOutputsSection(this.snapshot, component);
+    this.rerenderInteractiveSections();
     this.announce(`Filtered tasks by ${getFilterLabel(filter)}.`);
   }
 
-  private renderTasksSection(componentOverride?: Component): void {
-    if (!this.snapshot || !this.taskListEl || !this.taskCountEl) {
+  private renderTasksSection(component: Component): void {
+    if (!this.snapshot || !this.taskContainerEl || !this.taskCountEl) {
       return;
     }
 
-    const component = componentOverride ?? this.renderComponent ?? this;
     const filtered = filterAndSortTasks(
       this.snapshot.tasks,
       this.activeFilter,
       this.searchQuery,
+      this.activeHarnessFilter,
     );
 
     this.taskCountEl.setText(
       `${filtered.length} of ${this.snapshot.tasks.length}`,
     );
-    this.taskListEl.empty();
+    this.taskContainerEl.empty();
 
     if (filtered.length === 0) {
-      this.taskListEl.createEl("p", {
+      this.taskContainerEl.createEl("p", {
         cls: "vault-agent-hub__muted-note",
         text:
           this.snapshot.tasks.length === 0
@@ -658,8 +945,74 @@ export class AgentHubView extends ItemView {
       return;
     }
 
-    for (const task of filtered) {
-      this.renderTaskCard(this.taskListEl, task, component);
+    if (this.viewMode === "board") {
+      this.renderKanbanBoard(this.taskContainerEl, filtered, component);
+    } else {
+      this.renderCompactList(this.taskContainerEl, filtered, component);
+    }
+  }
+
+  private renderKanbanBoard(
+    container: HTMLElement,
+    tasks: readonly AgentTaskItem[],
+    component: Component,
+  ): void {
+    const columnsToRender: readonly TaskStatusCategory[] =
+      this.activeFilter === "all" ? KANBAN_COLUMNS : [this.activeFilter];
+
+    const boardEl = container.createDiv({
+      cls:
+        columnsToRender.length === 1
+          ? "vault-agent-hub__kanban is-single-column"
+          : "vault-agent-hub__kanban",
+    });
+
+    for (const status of columnsToRender) {
+      const columnTasks = tasks.filter((task) => task.status === status);
+      const columnEl = boardEl.createEl("section", {
+        cls: `vault-agent-hub__lane is-${status}`,
+        attr: { "aria-label": `${getStatusLabel(status)} column` },
+      });
+
+      const laneHead = columnEl.createDiv({ cls: "vault-agent-hub__lane-head" });
+      laneHead.createEl("h3", {
+        cls: "vault-agent-hub__lane-title",
+        text: getStatusLabel(status),
+      });
+      laneHead.createSpan({
+        cls: "vault-agent-hub__panel-count",
+        text: String(columnTasks.length),
+      });
+
+      const laneBody = columnEl.createDiv({
+        cls: "vault-agent-hub__lane-body",
+        attr: { role: "list" },
+      });
+
+      if (columnTasks.length === 0) {
+        laneBody.createEl("p", {
+          cls: "vault-agent-hub__lane-empty",
+          text: "No tasks",
+        });
+      } else {
+        for (const task of columnTasks) {
+          this.renderTaskCard(laneBody, task, component, false);
+        }
+      }
+    }
+  }
+
+  private renderCompactList(
+    container: HTMLElement,
+    tasks: readonly AgentTaskItem[],
+    component: Component,
+  ): void {
+    const listEl = container.createDiv({
+      cls: "vault-agent-hub__compact-list",
+      attr: { role: "list" },
+    });
+    for (const task of tasks) {
+      this.renderTaskCard(listEl, task, component, true);
     }
   }
 
@@ -667,53 +1020,93 @@ export class AgentHubView extends ItemView {
     listEl: HTMLElement,
     task: AgentTaskItem,
     component: Component,
+    compact: boolean,
   ): void {
     const statusLabel = getStatusLabel(task.status);
     const priorityLabel = getPriorityLabel(task.priority);
-    const ariaParts = [task.title, statusLabel];
-    if (task.agent) {
-      ariaParts.push(`Agent ${task.agent}`);
-    }
 
-    const itemWrapper = listEl.createDiv({ attr: { role: "listitem" } });
-    const card = itemWrapper.createEl("button", {
-      cls: "vault-agent-hub__task-card",
-      attr: {
-        type: "button",
-        "aria-label": `Open note ${ariaParts.join(", ")}`,
-      },
+    const card = listEl.createEl("article", {
+      cls: compact
+        ? "vault-agent-hub__task-card is-compact"
+        : "vault-agent-hub__task-card",
+      attr: { role: "listitem" },
     });
 
     const topRow = card.createDiv({ cls: "vault-agent-hub__task-card-top" });
-    topRow.createSpan({
-      cls: `vault-agent-hub__status-pill is-${task.status}`,
-      text: statusLabel,
+    const badgeGroup = topRow.createDiv({
+      cls: "vault-agent-hub__badge-group",
     });
 
+    if (task.source === "checkbox") {
+      const checkLabel = badgeGroup.createEl("label", {
+        cls: "vault-agent-hub__checkbox-wrap",
+        attr: {
+          "aria-label": `Mark task "${task.title}" as ${task.checked ? "incomplete" : "complete"}`,
+        },
+      });
+      const checkbox = checkLabel.createEl("input", {
+        cls: "vault-agent-hub__checkbox",
+        attr: { type: "checkbox" },
+      });
+      checkbox.checked = Boolean(task.checked);
+      component.registerDomEvent(checkbox, "change", () => {
+        void this.handleToggleCheckbox(task, checkbox.checked);
+      });
+      badgeGroup.createSpan({
+        cls: "vault-agent-hub__source-pill",
+        text: "Checkbox",
+      });
+    } else {
+      badgeGroup.createSpan({
+        cls: `vault-agent-hub__status-pill is-${task.status}`,
+        text: statusLabel,
+      });
+    }
+
     if (priorityLabel) {
-      topRow.createSpan({
+      badgeGroup.createSpan({
         cls: `vault-agent-hub__priority-pill is-${task.priority}`,
         text: priorityLabel,
       });
     }
 
-    card.createSpan({
-      cls: "vault-agent-hub__task-title",
+    const titleBtn = card.createEl("button", {
+      cls: "vault-agent-hub__task-title-btn",
       text: task.title,
+      attr: {
+        type: "button",
+        "aria-label": `Open note ${task.title}`,
+      },
+    });
+    component.registerDomEvent(titleBtn, "click", () => {
+      void this.openVaultNote(task.path, task.line);
     });
 
     if (task.summary) {
-      card.createSpan({
+      card.createEl("p", {
         cls: "vault-agent-hub__task-summary",
         text: task.summary,
       });
     }
 
     const metaRow = card.createDiv({ cls: "vault-agent-hub__task-meta" });
-    if (task.agent) {
+    const displayOwner = task.harnessLabel || task.agent;
+    if (displayOwner) {
       metaRow.createSpan({
         cls: "vault-agent-hub__agent-chip",
-        text: task.agent,
+        text: displayOwner,
+      });
+    }
+    if (task.model) {
+      metaRow.createSpan({
+        cls: "vault-agent-hub__meta-pill",
+        text: task.model,
+      });
+    }
+    if (task.effort) {
+      metaRow.createSpan({
+        cls: "vault-agent-hub__meta-pill",
+        text: getEffortLabel(task.effort),
       });
     }
     metaRow.createSpan({
@@ -730,8 +1123,53 @@ export class AgentHubView extends ItemView {
       }
     }
 
-    component.registerDomEvent(card, "click", () => {
-      void this.openVaultNote(task.path);
+    const actionsRow = card.createDiv({
+      cls: "vault-agent-hub__card-actions",
+    });
+
+    if (task.source === "frontmatter") {
+      const select = actionsRow.createEl("select", {
+        cls: "vault-agent-hub__status-select",
+        attr: {
+          "aria-label": `Change status for ${task.title}`,
+        },
+      });
+      for (const statusOption of KANBAN_COLUMNS) {
+        const optionEl = select.createEl("option", {
+          text: getStatusLabel(statusOption),
+          attr: { value: statusOption },
+        });
+        if (statusOption === task.status) {
+          optionEl.selected = true;
+        }
+      }
+      component.registerDomEvent(select, "change", () => {
+        const nextStatus = select.value as TaskStatusCategory;
+        void this.handleStatusChange(task, nextStatus);
+      });
+    }
+
+    const dispatchBtn = actionsRow.createEl("button", {
+      cls: "vault-agent-hub__button vault-agent-hub__button--compact",
+      attr: {
+        type: "button",
+        "aria-label": `Dispatch task ${task.title}`,
+        "data-tooltip-position": "bottom",
+      },
+    });
+    const dispatchIcon = dispatchBtn.createSpan({
+      cls: "vault-agent-hub__button-icon",
+      attr: { "aria-hidden": "true" },
+    });
+    setIcon(dispatchIcon, "send");
+    dispatchBtn.createSpan({ text: "Dispatch" });
+
+    component.registerDomEvent(dispatchBtn, "click", () => {
+      new DispatchTaskModal(
+        this.app,
+        task,
+        this.host.getSettings().harnesses,
+      ).open();
     });
   }
 
@@ -743,10 +1181,16 @@ export class AgentHubView extends ItemView {
       return;
     }
 
-    this.outputCountEl.setText(String(snapshot.outputs.length));
+    const filteredOutputs = this.activeHarnessFilter
+      ? snapshot.outputs.filter(
+          (output) => output.harness === this.activeHarnessFilter,
+        )
+      : snapshot.outputs;
+
+    this.outputCountEl.setText(String(filteredOutputs.length));
     this.outputListEl.empty();
 
-    if (snapshot.outputs.length === 0) {
+    if (filteredOutputs.length === 0) {
       this.outputListEl.createEl("p", {
         cls: "vault-agent-hub__muted-note",
         text: "No recent output notes found in the configured output folders.",
@@ -754,7 +1198,7 @@ export class AgentHubView extends ItemView {
       return;
     }
 
-    for (const output of snapshot.outputs) {
+    for (const output of filteredOutputs) {
       this.renderOutputRow(this.outputListEl, output, component);
     }
   }
@@ -779,10 +1223,17 @@ export class AgentHubView extends ItemView {
     });
 
     const meta = row.createDiv({ cls: "vault-agent-hub__output-meta" });
-    if (output.agent) {
+    const displayOwner = output.harnessLabel || output.agent;
+    if (displayOwner) {
       meta.createSpan({
         cls: "vault-agent-hub__agent-chip",
-        text: output.agent,
+        text: displayOwner,
+      });
+    }
+    if (output.model) {
+      meta.createSpan({
+        cls: "vault-agent-hub__meta-pill",
+        text: output.model,
       });
     }
     meta.createSpan({ text: formatRelativeTime(output.mtimeMs) });
@@ -802,11 +1253,90 @@ export class AgentHubView extends ItemView {
     });
   }
 
-  private async openVaultNote(path: string): Promise<void> {
+  private async handleStatusChange(
+    task: AgentTaskItem,
+    nextStatus: TaskStatusCategory,
+  ): Promise<void> {
+    try {
+      const updated = await updateTaskFrontmatterStatus(
+        this.app,
+        task.path,
+        nextStatus,
+      );
+      if (updated) {
+        new Notice(`Moved "${task.title}" to ${getStatusLabel(nextStatus)}.`);
+        await this.refresh(false);
+      } else {
+        new Notice("Could not locate task note in vault.");
+      }
+    } catch {
+      new Notice("Unable to update task status.");
+    }
+  }
+
+  private async handleToggleCheckbox(
+    task: AgentTaskItem,
+    nextChecked: boolean,
+  ): Promise<void> {
+    if (task.line === undefined) {
+      return;
+    }
+    try {
+      const updated = await toggleCheckboxTaskInVault(
+        this.app,
+        task.path,
+        task.line,
+        nextChecked,
+      );
+      if (updated) {
+        new Notice(
+          nextChecked
+            ? `Completed "${task.title}".`
+            : `Reopened "${task.title}".`,
+        );
+        await this.refresh(false);
+      } else {
+        new Notice("Could not locate task note in vault.");
+      }
+    } catch {
+      new Notice("Unable to update checkbox task.");
+    }
+  }
+
+  private openAutoDetectModal(): void {
+    const settings = this.host.getSettings();
+    new AutoDetectFoldersModal(
+      this.app,
+      settings.taskFolders,
+      async (folders) => {
+        await this.host.updateTaskFolders(folders);
+        await this.refresh(true);
+      },
+    ).open();
+  }
+
+  private openCreateTaskModal(): void {
+    new CreateTaskModal(
+      this.app,
+      this.host.getSettings(),
+      async (file, openAfter) => {
+        await this.refresh(true);
+        if (openAfter) {
+          await this.openVaultNote(file.path);
+        }
+      },
+    ).open();
+  }
+
+  private async openVaultNote(path: string, line?: number): Promise<void> {
     const file = this.app.vault.getAbstractFileByPath(path);
     if (file instanceof TFile) {
       const leaf = this.app.workspace.getLeaf(false);
-      await leaf.openFile(file);
+      if (typeof line === "number") {
+        await leaf.openFile(file, { eState: { line } });
+      } else {
+        await leaf.openFile(file);
+      }
       return;
     }
     new Notice("Could not locate note in vault.");

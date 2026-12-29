@@ -60,7 +60,7 @@ void describe("normalizePriority and parseTags", async () => {
 });
 
 void describe("extractTaskFromMetadata and extractOutputFromMetadata", async () => {
-  await it("extracts task metadata with sensible defaults", () => {
+  await it("extracts harness, model, effort and preserves backward-compatible agent fields", () => {
     const task = extractTaskFromMetadata(
       {
         path: "Agents/Tasks/Sync docs.md",
@@ -71,7 +71,9 @@ void describe("extractTaskFromMetadata and extractOutputFromMetadata", async () 
       },
       {
         status: "in-progress",
-        agent: "Docs Agent",
+        harness: "codex",
+        model: "gpt-5.3-codex",
+        effort: "high",
         priority: "high",
         updated: "2026-04-01T10:00:00Z",
         summary: "Updating quickstart guide.",
@@ -79,13 +81,53 @@ void describe("extractTaskFromMetadata and extractOutputFromMetadata", async () 
       },
     );
 
+    assert.equal(task.id, "Agents/Tasks/Sync docs.md");
+    assert.equal(task.source, "frontmatter");
     assert.equal(task.title, "Sync docs");
     assert.equal(task.status, "in_progress");
-    assert.equal(task.agent, "Docs Agent");
+    assert.equal(task.harness, "codex");
+    assert.equal(task.harnessLabel, "Codex");
+    assert.equal(task.model, "gpt-5.3-codex");
+    assert.equal(task.effort, "high");
     assert.equal(task.priority, "high");
     assert.equal(task.summary, "Updating quickstart guide.");
     assert.deepEqual(task.tags, ["docs", "release"]);
     assert.equal(task.updatedMs, Date.parse("2026-04-01T10:00:00Z"));
+  });
+
+  await it("resolves legacy v0.1.0 agent aliases to matching harness and keeps unknown names", () => {
+    const matched = extractTaskFromMetadata(
+      {
+        path: "Tasks/Legacy.md",
+        basename: "Legacy",
+        folder: "Tasks",
+        mtimeMs: 1_700_000_000_000,
+        ctimeMs: 1_700_000_000_000,
+      },
+      {
+        status: "todo",
+        agent: "Claude Code",
+      },
+    );
+    assert.equal(matched.harness, "claude-code");
+    assert.equal(matched.harnessLabel, "Claude Code");
+
+    const customAgent = extractTaskFromMetadata(
+      {
+        path: "Tasks/Custom.md",
+        basename: "Custom",
+        folder: "Tasks",
+        mtimeMs: 1_700_000_000_000,
+        ctimeMs: 1_700_000_000_000,
+      },
+      {
+        status: "todo",
+        agent: "Docs Bot",
+      },
+    );
+    assert.equal(customAgent.harness, "");
+    assert.equal(customAgent.harnessLabel, "Docs Bot");
+    assert.equal(customAgent.agent, "Docs Bot");
   });
 
   await it("handles missing frontmatter cleanly", () => {
@@ -106,7 +148,7 @@ void describe("extractTaskFromMetadata and extractOutputFromMetadata", async () 
     assert.equal(task.updatedMs, 1_700_000_000_000);
   });
 
-  await it("extracts output note metadata", () => {
+  await it("extracts output note metadata including harness and model", () => {
     const output = extractOutputFromMetadata(
       {
         path: "Agents/Outputs/Weekly brief.md",
@@ -117,46 +159,63 @@ void describe("extractTaskFromMetadata and extractOutputFromMetadata", async () 
       },
       {
         title: "Weekly Research Brief",
-        agent: "Research Agent",
+        harness: "claude-code",
+        model: "claude-sonnet-4",
         summary: "Five key findings.",
       },
     );
 
     assert.equal(output.title, "Weekly Research Brief");
-    assert.equal(output.agent, "Research Agent");
+    assert.equal(output.harness, "claude-code");
+    assert.equal(output.harnessLabel, "Claude Code");
+    assert.equal(output.model, "claude-sonnet-4");
     assert.equal(output.summary, "Five key findings.");
   });
 });
 
 void describe("parseExternalAgentStatusJson", async () => {
-  await it("parses object with agents array", () => {
+  await it("parses Schema v2 fields and rejects unsafe session URLs", () => {
     const raw = JSON.stringify({
+      schemaVersion: 2,
       updatedAt: "2026-04-01T12:00:00Z",
       agents: [
         {
           name: "Coder",
+          harness: "codex",
+          model: "gpt-5.3-codex",
+          effort: "high",
           state: "running",
           task: "Refactor parser",
+          sessionUrl: "https://github.com/example/repo/pull/10",
           updatedAt: "2026-04-01T11:59:00Z",
         },
         {
           name: "Reviewer",
+          harness: "claude-code",
           status: "waiting",
           current_task: "Check test suite",
+          sessionUrl: "javascript:alert(1)",
         },
       ],
     });
 
     const snapshot = parseExternalAgentStatusJson(raw, "Agents/agent-status.json");
     assert.equal(snapshot.exists, true);
+    assert.equal(snapshot.schemaVersion, 2);
     assert.equal(snapshot.parseError, null);
     assert.equal(snapshot.agents.length, 2);
-    assert.equal(snapshot.agents[0]?.state, "running");
+    assert.equal(snapshot.agents[0]?.harness, "codex");
+    assert.equal(snapshot.agents[0]?.model, "gpt-5.3-codex");
+    assert.equal(snapshot.agents[0]?.effort, "high");
+    assert.equal(
+      snapshot.agents[0]?.sessionUrl,
+      "https://github.com/example/repo/pull/10",
+    );
     assert.equal(snapshot.agents[1]?.state, "blocked");
-    assert.equal(snapshot.agents[1]?.task, "Check test suite");
+    assert.equal(snapshot.agents[1]?.sessionUrl, "");
   });
 
-  await it("parses object with keyed agents map", () => {
+  await it("remains backward-compatible with v1 keyed agents maps", () => {
     const raw = JSON.stringify({
       agents: {
         "Research Bot": { state: "idle", task: "Standing by" },
@@ -164,6 +223,7 @@ void describe("parseExternalAgentStatusJson", async () => {
     });
     const snapshot = parseExternalAgentStatusJson(raw, "Agents/agent-status.json");
     assert.equal(snapshot.parseError, null);
+    assert.equal(snapshot.schemaVersion, 1);
     assert.equal(snapshot.agents[0]?.name, "Research Bot");
     assert.equal(snapshot.agents[0]?.state, "idle");
   });
@@ -204,48 +264,72 @@ void describe("parseExternalAgentStatusJson", async () => {
 void describe("filterAndSortTasks, computeBoardCounts, and formatRelativeTime", async () => {
   const sampleTasks: AgentTaskItem[] = [
     {
+      id: "Tasks/done.md",
+      source: "frontmatter",
       path: "Tasks/done.md",
       title: "Done task",
       folder: "Tasks",
       statusRaw: "done",
       status: "done",
       agent: "Alpha",
+      harness: "codex",
+      harnessLabel: "Codex",
+      model: "gpt-5.3-codex",
+      effort: "high",
       priority: "high",
       updatedMs: 3000,
       summary: "Finished",
       tags: ["ship"],
     },
     {
+      id: "Tasks/active-low.md",
+      source: "frontmatter",
       path: "Tasks/active-low.md",
       title: "Active low",
       folder: "Tasks",
       statusRaw: "in-progress",
       status: "in_progress",
       agent: "Beta",
+      harness: "claude-code",
+      harnessLabel: "Claude Code",
+      model: "claude-sonnet-4",
+      effort: "medium",
       priority: "low",
       updatedMs: 4000,
       summary: "Working",
       tags: ["backend"],
     },
     {
+      id: "Tasks/active-high.md",
+      source: "frontmatter",
       path: "Tasks/active-high.md",
       title: "Active high",
       folder: "Tasks",
       statusRaw: "in-progress",
       status: "in_progress",
       agent: "Alpha",
+      harness: "codex",
+      harnessLabel: "Codex",
+      model: "gpt-5.3-codex",
+      effort: "high",
       priority: "high",
       updatedMs: 2000,
       summary: "Priority build",
       tags: ["frontend"],
     },
     {
+      id: "Tasks/review.md",
+      source: "frontmatter",
       path: "Tasks/review.md",
       title: "Needs review",
       folder: "Tasks",
       statusRaw: "needs-review",
       status: "review",
       agent: "Gamma",
+      harness: "orca",
+      harnessLabel: "Orca",
+      model: "",
+      effort: "low",
       priority: "medium",
       updatedMs: 5000,
       summary: "Check copy",
@@ -261,14 +345,20 @@ void describe("filterAndSortTasks, computeBoardCounts, and formatRelativeTime", 
     );
   });
 
-  await it("filters by status and keyword across agent, title, summary, and tags", () => {
+  await it("filters by status, harness, and keyword", () => {
     const byStatus = filterAndSortTasks(sampleTasks, "in_progress", "");
     assert.equal(byStatus.length, 2);
 
-    const byAgent = filterAndSortTasks(sampleTasks, "all", "alpha");
+    const byHarness = filterAndSortTasks(sampleTasks, "all", "", "codex");
     assert.deepEqual(
-      byAgent.map((item) => item.title),
+      byHarness.map((item) => item.title),
       ["Active high", "Done task"],
+    );
+
+    const byModel = filterAndSortTasks(sampleTasks, "all", "sonnet");
+    assert.deepEqual(
+      byModel.map((item) => item.title),
+      ["Active low"],
     );
 
     const byTag = filterAndSortTasks(sampleTasks, "all", "docs");
@@ -286,6 +376,9 @@ void describe("filterAndSortTasks, computeBoardCounts, and formatRelativeTime", 
         title: "Recent",
         folder: "Agents/Outputs",
         agent: "Alpha",
+        harness: "codex",
+        harnessLabel: "Codex",
+        model: "gpt-5.3-codex",
         mtimeMs: nowMs - 2 * 86_400_000,
         summary: "",
         tags: [],
@@ -295,6 +388,9 @@ void describe("filterAndSortTasks, computeBoardCounts, and formatRelativeTime", 
         title: "Old",
         folder: "Agents/Outputs",
         agent: "Alpha",
+        harness: "codex",
+        harnessLabel: "Codex",
+        model: "gpt-5.3-codex",
         mtimeMs: nowMs - 15 * 86_400_000,
         summary: "",
         tags: [],

@@ -1,12 +1,26 @@
-import { App, PluginSettingTab, Setting, SettingDefinitionItem } from "obsidian";
 import {
+  App,
+  Notice,
+  PluginSettingTab,
+  Setting,
+  SettingDefinitionItem,
+} from "obsidian";
+import { AutoDetectFoldersModal } from "../modals/auto-detect-modal";
+import {
+  cloneDefaultHarnesses,
   formatAliasList,
   formatFolderList,
   parseAliasList,
   parseFolderList,
+  sanitizeHarnessId,
 } from "./defaults";
 import type VaultAgentHubPlugin from "../main";
-import type { TaskStatusCategory } from "../types";
+import type {
+  BoardViewMode,
+  EffortLevel,
+  HarnessProfile,
+  TaskStatusCategory,
+} from "../types";
 
 interface StatusMappingDescriptor {
   key: TaskStatusCategory;
@@ -44,6 +58,9 @@ const STATUS_MAPPING_FIELDS: readonly StatusMappingDescriptor[] = [
 
 export class AgentHubSettingTab extends PluginSettingTab {
   private readonly plugin: VaultAgentHubPlugin;
+  private newHarnessName = "";
+  private newHarnessModel = "";
+  private newHarnessTemplate = "";
 
   constructor(app: App, plugin: VaultAgentHubPlugin) {
     super(app, plugin);
@@ -68,6 +85,18 @@ export class AgentHubSettingTab extends PluginSettingTab {
             aliases: ["outputs", "deliverables", "artifacts"],
             render: (setting) => this.configureOutputFolders(setting),
           },
+          {
+            name: "Auto-detect task folders",
+            desc: "Scan your vault metadata to find folders with status notes or task checkboxes.",
+            aliases: ["detect", "scan", "discover"],
+            render: (setting) => this.configureAutoDetectButton(setting),
+          },
+          {
+            name: "Include checkbox tasks",
+            desc: "Scan Markdown checklist lines inside configured task folders.",
+            aliases: ["checkbox", "todo", "list items"],
+            render: (setting) => this.configureIncludeCheckboxes(setting),
+          },
         ],
       },
       {
@@ -86,6 +115,12 @@ export class AgentHubSettingTab extends PluginSettingTab {
         type: "group",
         heading: "Board behavior",
         items: [
+          {
+            name: "Default view mode",
+            desc: "Choose whether the task area opens as a kanban board or compact list.",
+            aliases: ["kanban", "list", "layout"],
+            render: (setting) => this.configureDefaultViewMode(setting),
+          },
           {
             name: "Auto-refresh board",
             desc: "Refresh open boards automatically when files inside configured folders change.",
@@ -109,6 +144,31 @@ export class AgentHubSettingTab extends PluginSettingTab {
             desc: "Number of days counted in the recent outputs metric (1 to 90).",
             aliases: ["window", "days", "kpi"],
             render: (setting) => this.configureRecentWindowDays(setting),
+          },
+        ],
+      },
+      {
+        type: "group",
+        heading: "Harness registry",
+        items: [
+          ...this.plugin.settings.harnesses.map((profile) => ({
+            name: profile.name,
+            desc: `ID: ${profile.id}. Configure enablement, default model, effort, and CLI template.`,
+            aliases: [profile.id, ...profile.aliases, "harness", "model"],
+            render: (setting: Setting) =>
+              this.configureHarnessSummaryRow(setting, profile),
+          })),
+          {
+            name: "Add custom harness",
+            desc: "Register an additional CLI or agent harness profile.",
+            aliases: ["custom", "new harness"],
+            render: (setting) => this.configureAddHarnessRow(setting),
+          },
+          {
+            name: "Reset default harnesses",
+            desc: "Restore the 9 built-in harness profiles and default templates.",
+            aliases: ["restore", "defaults"],
+            render: (setting) => this.configureResetHarnessesRow(setting),
           },
         ],
       },
@@ -145,6 +205,20 @@ export class AgentHubSettingTab extends PluginSettingTab {
           "Comma-separated vault folders scanned for recent agent output notes.",
         ),
     );
+    this.configureAutoDetectButton(
+      new Setting(containerEl)
+        .setName("Auto-detect task folders")
+        .setDesc(
+          "Scan your vault metadata to find folders with status notes or task checkboxes.",
+        ),
+    );
+    this.configureIncludeCheckboxes(
+      new Setting(containerEl)
+        .setName("Include checkbox tasks")
+        .setDesc(
+          "Scan Markdown checklist lines inside configured task folders.",
+        ),
+    );
 
     new Setting(containerEl).setName("Runtime status").setHeading();
     this.configureStatusJsonPath(
@@ -156,6 +230,13 @@ export class AgentHubSettingTab extends PluginSettingTab {
     );
 
     new Setting(containerEl).setName("Board behavior").setHeading();
+    this.configureDefaultViewMode(
+      new Setting(containerEl)
+        .setName("Default view mode")
+        .setDesc(
+          "Choose whether the task area opens as a kanban board or compact list.",
+        ),
+    );
     this.configureAutoRefresh(
       new Setting(containerEl)
         .setName("Auto-refresh board")
@@ -185,12 +266,45 @@ export class AgentHubSettingTab extends PluginSettingTab {
         ),
     );
 
+    new Setting(containerEl).setName("Harness registry").setHeading();
+    for (const profile of this.plugin.settings.harnesses) {
+      this.configureHarnessSummaryRow(
+        new Setting(containerEl)
+          .setName(profile.name)
+          .setDesc(
+            `ID: ${profile.id}. Configure enablement, default model, effort, and CLI template.`,
+          ),
+        profile,
+      );
+    }
+    this.configureAddHarnessRow(
+      new Setting(containerEl)
+        .setName("Add custom harness")
+        .setDesc("Register an additional CLI or agent harness profile."),
+    );
+    this.configureResetHarnessesRow(
+      new Setting(containerEl)
+        .setName("Reset default harnesses")
+        .setDesc(
+          "Restore the 9 built-in harness profiles and default templates.",
+        ),
+    );
+
     new Setting(containerEl).setName("Status mapping").setHeading();
     for (const field of STATUS_MAPPING_FIELDS) {
       this.configureStatusAlias(
         new Setting(containerEl).setName(field.name).setDesc(field.desc),
         field.key,
       );
+    }
+  }
+
+  private refreshTab(): void {
+    const maybeDeclarative = this as unknown as { update?: () => void };
+    if (typeof maybeDeclarative.update === "function") {
+      maybeDeclarative.update();
+    } else {
+      this.display();
     }
   }
 
@@ -218,6 +332,32 @@ export class AgentHubSettingTab extends PluginSettingTab {
     );
   }
 
+  private configureAutoDetectButton(setting: Setting): void {
+    setting.addButton((button) =>
+      button.setButtonText("Auto-detect folders").onClick(() => {
+        new AutoDetectFoldersModal(
+          this.app,
+          this.plugin.settings.taskFolders,
+          async (folders) => {
+            await this.plugin.updateTaskFolders(folders);
+            this.refreshTab();
+          },
+        ).open();
+      }),
+    );
+  }
+
+  private configureIncludeCheckboxes(setting: Setting): void {
+    setting.addToggle((toggle) =>
+      toggle
+        .setValue(this.plugin.settings.includeCheckboxTasks)
+        .onChange(async (value) => {
+          this.plugin.settings.includeCheckboxTasks = value;
+          await this.plugin.saveSettings();
+        }),
+    );
+  }
+
   private configureStatusJsonPath(setting: Setting): void {
     setting.addText((text) =>
       text
@@ -225,6 +365,20 @@ export class AgentHubSettingTab extends PluginSettingTab {
         .setValue(this.plugin.settings.statusJsonPath)
         .onChange(async (value) => {
           this.plugin.settings.statusJsonPath = value.trim();
+          await this.plugin.saveSettings();
+        }),
+    );
+  }
+
+  private configureDefaultViewMode(setting: Setting): void {
+    setting.addDropdown((dropdown) =>
+      dropdown
+        .addOption("board", "Board (kanban)")
+        .addOption("list", "List")
+        .setValue(this.plugin.settings.defaultViewMode)
+        .onChange(async (value) => {
+          const mode = value as BoardViewMode;
+          this.plugin.settings.defaultViewMode = mode;
           await this.plugin.saveSettings();
         }),
     );
@@ -283,6 +437,150 @@ export class AgentHubSettingTab extends PluginSettingTab {
             await this.plugin.saveSettings();
           }
         }),
+    );
+  }
+
+  private configureHarnessSummaryRow(
+    setting: Setting,
+    profile: HarnessProfile,
+  ): void {
+    setting.settingEl.addClass("vault-agent-hub-setting-harness");
+
+    setting
+      .addToggle((toggle) =>
+        toggle
+          .setTooltip(`Enable or disable ${profile.name}`)
+          .setValue(profile.enabled)
+          .onChange(async (value) => {
+            profile.enabled = value;
+            await this.plugin.saveSettings();
+          }),
+      )
+      .addText((text) =>
+        text
+          .setPlaceholder("Default model")
+          .setValue(profile.defaultModel)
+          .onChange(async (value) => {
+            profile.defaultModel = value.trim();
+            await this.plugin.saveSettings();
+          }),
+      )
+      .addDropdown((dropdown) =>
+        dropdown
+          .addOption("low", "Low")
+          .addOption("medium", "Medium")
+          .addOption("high", "High")
+          .setValue(profile.defaultEffort)
+          .onChange(async (value) => {
+            profile.defaultEffort = value as EffortLevel;
+            await this.plugin.saveSettings();
+          }),
+      )
+      .addText((text) =>
+        text
+          .setPlaceholder("CLI template")
+          .setValue(profile.cliTemplate)
+          .onChange(async (value) => {
+            const trimmed = value.trim();
+            if (trimmed.length > 0) {
+              profile.cliTemplate = trimmed;
+              await this.plugin.saveSettings();
+            }
+          }),
+      );
+
+    if (this.plugin.settings.harnesses.length > 1) {
+      setting.addExtraButton((button) =>
+        button
+          .setIcon("trash-2")
+          .setTooltip(`Remove ${profile.name}`)
+          .onClick(async () => {
+            this.plugin.settings.harnesses =
+              this.plugin.settings.harnesses.filter(
+                (item) => item.id !== profile.id,
+              );
+            await this.plugin.saveSettings();
+            this.refreshTab();
+          }),
+      );
+    }
+  }
+
+  private configureAddHarnessRow(setting: Setting): void {
+    setting.settingEl.addClass("vault-agent-hub-setting-harness");
+
+    setting
+      .addText((text) =>
+        text
+          .setPlaceholder("Harness name")
+          .setValue(this.newHarnessName)
+          .onChange((value) => {
+            this.newHarnessName = value;
+          }),
+      )
+      .addText((text) =>
+        text
+          .setPlaceholder("Default model (optional)")
+          .setValue(this.newHarnessModel)
+          .onChange((value) => {
+            this.newHarnessModel = value;
+          }),
+      )
+      .addText((text) =>
+        text
+          .setPlaceholder("CLI template with {{prompt}}")
+          .setValue(this.newHarnessTemplate)
+          .onChange((value) => {
+            this.newHarnessTemplate = value;
+          }),
+      )
+      .addButton((button) =>
+        button
+          .setButtonText("Add harness")
+          .setCta()
+          .onClick(async () => {
+            const name = this.newHarnessName.trim();
+            const id = sanitizeHarnessId(name);
+            if (!name || !id) {
+              new Notice("Enter a valid harness name.");
+              return;
+            }
+            if (
+              this.plugin.settings.harnesses.some((item) => item.id === id)
+            ) {
+              new Notice(`Harness "${id}" already exists.`);
+              return;
+            }
+            const cliTemplate =
+              this.newHarnessTemplate.trim() ||
+              `${id} --model {{model}} {{prompt}}`;
+            this.plugin.settings.harnesses.push({
+              id,
+              name,
+              enabled: true,
+              defaultModel: this.newHarnessModel.trim(),
+              defaultEffort: "medium",
+              cliTemplate,
+              aliases: [id, name.toLowerCase()],
+            });
+            this.newHarnessName = "";
+            this.newHarnessModel = "";
+            this.newHarnessTemplate = "";
+            await this.plugin.saveSettings();
+            new Notice(`Added harness "${name}".`);
+            this.refreshTab();
+          }),
+      );
+  }
+
+  private configureResetHarnessesRow(setting: Setting): void {
+    setting.addButton((button) =>
+      button.setButtonText("Reset defaults").onClick(async () => {
+        this.plugin.settings.harnesses = cloneDefaultHarnesses();
+        await this.plugin.saveSettings();
+        new Notice("Restored default harness profiles.");
+        this.refreshTab();
+      }),
     );
   }
 

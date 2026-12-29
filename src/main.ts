@@ -1,9 +1,11 @@
-import { Notice, Plugin } from "obsidian";
+import { Notice, Plugin, TFile } from "obsidian";
+import { AutoDetectFoldersModal } from "./modals/auto-detect-modal";
+import { CreateTaskModal } from "./modals/create-task-modal";
 import { createDefaultSettings, normalizeSettings } from "./settings/defaults";
 import { AgentHubSettingTab } from "./settings/settings-tab";
 import { createSampleWorkspace } from "./services/vault-scanner";
 import { AgentHubView, VIEW_TYPE_AGENT_HUB } from "./views/board-view";
-import type { VaultAgentHubSettings } from "./types";
+import type { BoardViewMode, VaultAgentHubSettings } from "./types";
 
 export default class VaultAgentHubPlugin extends Plugin {
   settings: VaultAgentHubSettings = createDefaultSettings();
@@ -14,6 +16,8 @@ export default class VaultAgentHubPlugin extends Plugin {
     this.registerView(VIEW_TYPE_AGENT_HUB, (leaf) => {
       return new AgentHubView(leaf, {
         getSettings: () => this.settings,
+        updateTaskFolders: (folders) => this.updateTaskFolders(folders),
+        setDefaultViewMode: (mode) => this.setDefaultViewMode(mode),
       });
     });
 
@@ -38,6 +42,22 @@ export default class VaultAgentHubPlugin extends Plugin {
     });
 
     this.addCommand({
+      id: "create-task",
+      name: "Create agent task",
+      callback: () => {
+        this.openCreateTaskModal();
+      },
+    });
+
+    this.addCommand({
+      id: "auto-detect-folders",
+      name: "Auto-detect task folders",
+      callback: () => {
+        this.openAutoDetectModal();
+      },
+    });
+
+    this.addCommand({
       id: "create-sample-workspace",
       name: "Create sample workspace",
       callback: () => {
@@ -56,6 +76,16 @@ export default class VaultAgentHubPlugin extends Plugin {
   async saveSettings(): Promise<void> {
     await this.saveData(this.settings);
     await this.refreshOpenBoards(false);
+  }
+
+  async updateTaskFolders(folders: string[]): Promise<void> {
+    this.settings.taskFolders = [...folders];
+    await this.saveSettings();
+  }
+
+  async setDefaultViewMode(mode: BoardViewMode): Promise<void> {
+    this.settings.defaultViewMode = mode;
+    await this.saveData(this.settings);
   }
 
   async activateBoardView(): Promise<void> {
@@ -81,6 +111,32 @@ export default class VaultAgentHubPlugin extends Plugin {
         await leaf.view.refresh(announce);
       }
     }
+  }
+
+  private openCreateTaskModal(): void {
+    new CreateTaskModal(this.app, this.settings, async (file, openAfter) => {
+      await this.refreshOpenBoards(true);
+      if (openAfter) {
+        await this.openFileInLeaf(file);
+      }
+    }).open();
+  }
+
+  private openAutoDetectModal(): void {
+    new AutoDetectFoldersModal(
+      this.app,
+      this.settings.taskFolders,
+      async (folders) => {
+        await this.updateTaskFolders(folders);
+        await this.activateBoardView();
+        await this.refreshOpenBoards(true);
+      },
+    ).open();
+  }
+
+  private async openFileInLeaf(file: TFile): Promise<void> {
+    const leaf = this.app.workspace.getLeaf(false);
+    await leaf.openFile(file);
   }
 
   private async runCreateSampleWorkspace(): Promise<void> {

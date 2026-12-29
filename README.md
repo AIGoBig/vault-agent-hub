@@ -4,48 +4,51 @@
 
 Track AI agent tasks, runs, and recent outputs across your vault in one unified board.
 
-Vault Agent Hub is a lightweight, local-first, cross-platform (`isDesktopOnly: false`) plugin designed for people who collaborate with AI coding or research agents (such as Claude Code, Codex, OpenClaw, or custom automation scripts) inside their Markdown vault.
+Vault Agent Hub is a lightweight, local-first, cross-platform (`isDesktopOnly: false`) plugin designed for people who collaborate with multiple AI coding or research harnesses (such as Orca, Codex, Antigravity, Cursor, Claude Code, Grok CLI, OpenCode, DeepSeek Harness, OpenClaw, or custom runners) inside their Markdown vault.
 
-## Features
+## What's new in v0.2.0
 
-- **Unified Agent Hub board**: Open from the left ribbon icon or the `Open board` command.
-- **At-a-glance KPI strip**: Total tasks, In progress, Todo & review, Done, and recent outputs produced in the last 7 days (configurable).
-- **Frontmatter task cards**: Scans your configured vault folders, normalizes common status and priority aliases, supports status tabs (`All`, `In progress`, `Todo`, `Needs review`, `Blocked`, `Done`) and instant keyword search across titles, agents, summaries, and tags.
-- **Optional runtime status strip (`agent-status.json`)**: Reads a vault-relative JSON status file when present to display live agent states (`Running`, `Idle`, `Blocked`, `Error`), current tasks, and timestamps. Silently hidden when the file does not exist.
-- **Recent outputs feed**: Automatically lists recently modified Markdown deliverables in your output folders with agent tags, relative timestamps, and one-click note opening.
-- **10-second starter workspace**: Empty vaults show a guided onboarding card with a one-click **Create sample workspace** button that generates starter tasks, outputs, and a sample `agent-status.json` without overwriting existing files.
-- **Desktop + mobile ready**: Zero Node.js modules, zero network requests, full keyboard navigation (`Tab`, `Enter`, `Space`, arrow keys on tabs), ARIA labels, and native theme styling via Obsidian CSS variables.
+- **Multi-Harness Registry & Harness Fleet**: Ships with 9 built-in harness profiles (`orca`, `codex`, `antigravity`, `cursor`, `claude-code`, `grok`, `opencode`, `dsh`, `openclaw`) with configurable enablement, default `model`, `effort` (`low`/`medium`/`high`), `cliTemplate`, plus custom harness creation. Click any harness badge in the top **Harness fleet** bar to filter tasks and outputs.
+- **Smart Folder Auto-Detect**: One-click **Auto-detect folders** scans your vault's metadata cache (no full disk reads) to rank folders containing frontmatter `status` notes or `- [ ]` task checkboxes so existing vaults populate in seconds.
+- **Optional Markdown Checkbox Tasks**: Toggle `Include checkbox tasks` (enabled by default) to aggregate `- [ ]` / `- [x]` checklist lines inside configured task folders, detect `#harness/<id>` or `#agent/<name>` inline tags, and toggle checkboxes atomically via `Vault.process()`.
+- **Kanban Board + Compact List + Direct Status Updates**: Switch between a 5-column **Board** (`Todo`, `In progress`, `Needs review`, `Blocked`, `Done`) and a compact **List** view. Change frontmatter task status directly from each card via `FileManager.processFrontMatter()`, or create new task notes with `+ New task` / command `Create agent task`.
+- **One-click Dispatch Kit**: Every task card includes a **Dispatch** modal to confirm or override Harness, Model, and Effort, then copy either a structured **Prompt** or a shell-escaped **CLI command** directly to your clipboard.
+- **Schema v2 `agent-status.json` & Optional Orca Companion Script**: Supports `harness`, `model`, `effort`, and safe `sessionUrl` links alongside full backward compatibility with v0.1.0 `agent:` frontmatter and Schema v1 JSON. Includes an optional standalone Node.js script ([`companion/sync-orca-status.mjs`](./companion/README.md)) to sync local `orca bot` status without adding any Node dependency to the plugin bundle.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-  A["Task folders<br/>(Markdown frontmatter)"] --> S["Vault Scanner<br/>(Vault + MetadataCache API)"]
+  A["Task folders<br/>(Frontmatter + Checkboxes)"] --> S["Vault Scanner<br/>(Vault + MetadataCache API)"]
   B["Output folders<br/>(Recent deliverables)"] --> S
-  C["Optional status JSON<br/>(Agents/agent-status.json)"] --> S
+  C["Optional status JSON v1/v2<br/>(Agents/agent-status.json)"] --> S
+  D["Optional companion script<br/>(companion/sync-orca-status.mjs)"] -.-> C
   S --> V["Agent Hub Board (ItemView)"]
+  V --> F["Harness Fleet Filter Bar"]
   V --> K["KPI Summary Strip"]
-  V --> R["Runtime Status Badges"]
-  V --> T["Filterable Task Cards"]
-  V --> O["Recent Outputs List"]
+  V --> T["Kanban / List Task Cards<br/>(+ Status Update + Dispatch Kit)"]
+  V --> O["Recent Outputs Feed"]
 ```
 
 ## Quick start
 
 1. Install and enable **Vault Agent Hub**.
 2. Click the **Agent hub** ribbon icon or run the **Open board** command from the command palette.
-3. If your vault does not yet have `Agents/Tasks` or `Agents/Outputs`, click **Create sample workspace** to generate starter notes and explore the board immediately.
-4. Customize folders, debounce delay, output window, and status aliases under **Settings -> Vault Agent Hub**.
+3. For an **existing vault**, click **Auto-detect folders** to discover folders that already have status notes or task checkboxes and apply them immediately.
+4. For a **fresh vault**, click **Create sample workspace** to generate starter frontmatter tasks, checkbox tasks, outputs, and a Schema v2 `agent-status.json`.
+5. Customize folders, harnesses, models, effort levels, CLI templates, and status aliases under **Settings -> Vault Agent Hub**.
 
-## Frontmatter schema
+## Frontmatter schema (v0.2.0, backward compatible with v0.1.0)
 
-Any Markdown note inside your configured **Task folders** (defaults: `Agents/Tasks`, `Tasks`) is indexed automatically. Missing frontmatter falls back cleanly to `todo` status and the note's modified time.
+Any Markdown note inside your configured **Task folders** (defaults: `Agents/Tasks`, `Tasks`) is indexed automatically. Legacy `agent:` values are automatically matched to a configured harness by alias while preserving custom names.
 
 ```yaml
 ---
 title: Audit weekly research digest
 status: in-progress
-agent: Research Agent
+harness: claude-code
+model: claude-sonnet-4
+effort: high
 priority: high
 updated: 2026-04-01T10:30:00Z
 summary: Synthesizing 14 paper summaries into a concise reading brief.
@@ -59,70 +62,63 @@ tags:
 | --- | --- | --- |
 | `title` | `title`, `name` | File basename |
 | `status` | `status`, `state` | `todo` |
-| `agent` | `agent`, `owner`, `assignee`, `runner` | Hidden |
+| `harness` | `harness`, or alias-matched `agent` / `owner` / `assignee` / `runner` | Unassigned |
+| `model` | `model` | Hidden |
+| `effort` | `effort` (`low`, `medium`, `high`) | Hidden |
 | `priority` | `priority` (`high`/`p0`/`p1`/`urgent`, `medium`/`normal`/`p2`, `low`/`p3`) | Hidden |
 | `updated` | `updated`, `updated_at`, `modified` | File modified time (`mtime`) |
 | `summary` | `summary`, `description`, `next_step` | Hidden |
 | `tags` | `tags`, `tag`, plus inline `#tags` | Empty |
 
-Default status buckets (customizable in settings):
-- **Todo**: `todo`, `to-do`, `open`, `backlog`, `queued`, `pending`, `new`
-- **In progress**: `in-progress`, `in_progress`, `in progress`, `doing`, `active`, `running`, `wip`, `working`
-- **Needs review**: `review`, `needs-review`, `needs_review`, `needs review`, `waiting`, `qa`, `verify`, `approval`
-- **Blocked**: `blocked`, `stuck`, `error`, `failed`, `on-hold`, `paused`
-- **Done**: `done`, `completed`, `complete`, `closed`, `resolved`, `shipped`
+### Inline checkbox tasks
 
-## Optional `agent-status.json` protocol
+Inside configured task folders, checklist items are also indexed when **Include checkbox tasks** is enabled:
 
-To display live agent run badges at the top of the board, let any external tool write a small JSON file at your configured **Status file path** (default: `Agents/agent-status.json`). If the file does not exist, the status strip stays hidden with no errors.
+```markdown
+- [ ] Verify release artifacts #harness/codex #qa
+- [x] Sync folder index #agent/claude-code #docs
+```
 
-### JSON format
+## Optional `agent-status.json` protocol (Schema v2)
+
+Let any external tool or script write a small read-only JSON file at your configured **Status file path** (default: `Agents/agent-status.json`). Schema v1 files continue to work unchanged; if the file does not exist, the status strip stays hidden with zero errors.
 
 ```json
 {
+  "schemaVersion": 2,
   "updatedAt": "2026-04-01T12:00:00Z",
   "agents": [
     {
-      "name": "Claude Code",
+      "name": "Research Worker",
+      "harness": "claude-code",
+      "model": "claude-sonnet-4",
+      "effort": "high",
       "state": "running",
-      "task": "Refactor markdown frontmatter parser",
-      "updatedAt": "2026-04-01T11:58:00Z"
+      "task": "Audit weekly research digest",
+      "updatedAt": "2026-04-01T11:58:00Z",
+      "sessionUrl": "https://github.com/example/repo/pull/42"
     },
     {
-      "name": "Codex",
+      "name": "Release Builder",
+      "harness": "codex",
+      "model": "gpt-5.3-codex",
+      "effort": "high",
       "state": "idle",
       "task": "Waiting for next review batch",
       "updatedAt": "2026-04-01T11:40:00Z"
-    },
-    {
-      "name": "OpenClaw",
-      "state": "blocked",
-      "task": "Needs human approval on draft brief",
-      "updatedAt": "2026-04-01T11:25:00Z"
     }
   ]
 }
 ```
 
-Supported `state` values: `running` (`active`, `working`, `busy`), `idle` (`ready`, `standby`, `ok`), `blocked` (`waiting`, `paused`, `needs-input`), `error` (`failed`, `offline`, `crashed`). Keyed maps (`{ "agents": { "Codex": { ... } } }`) and top-level arrays (`[ ... ]`) are also accepted.
+Supported `state` values: `running` (`active`, `working`, `busy`, `in-progress`), `idle` (`ready`, `standby`, `ok`, `done`), `blocked` (`waiting`, `paused`, `needs-input`, `needs-you`), `error` (`failed`, `offline`, `crashed`). `sessionUrl` accepts `https://`, `http://`, or `obsidian://` links only.
 
-### Example writer script (shell / Claude Code / Codex / OpenClaw hook)
+### Optional Orca companion script
+
+If you run Orca locally, see [`companion/README.md`](./companion/README.md) to periodically sync `orca bot work list` and `orca bot item list` into `Agents/agent-status.json`:
 
 ```bash
-# Replace VAULT_DIR with your vault path in your local hook or automation script
-cat <<EOF > "$VAULT_DIR/Agents/agent-status.json"
-{
-  "updatedAt": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")",
-  "agents": [
-    {
-      "name": "Claude Code",
-      "state": "running",
-      "task": "Drafting release checklist",
-      "updatedAt": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
-    }
-  ]
-}
-EOF
+node companion/sync-orca-status.mjs --vault "/path/to/your/vault" --output "Agents/agent-status.json"
 ```
 
 ## Installation

@@ -9,12 +9,28 @@ export type StatusFilter = "all" | TaskStatusCategory;
 
 export type TaskPriority = "high" | "medium" | "low" | "none";
 
+export type EffortLevel = "low" | "medium" | "high";
+
+export type BoardViewMode = "board" | "list";
+
+export type TaskSourceKind = "frontmatter" | "checkbox";
+
 export type AgentRunState =
   | "running"
   | "idle"
   | "blocked"
   | "error"
   | "unknown";
+
+export interface HarnessProfile {
+  id: string;
+  name: string;
+  enabled: boolean;
+  defaultModel: string;
+  defaultEffort: EffortLevel;
+  cliTemplate: string;
+  aliases: string[];
+}
 
 export interface StatusMappingConfig {
   todo: string[];
@@ -28,10 +44,13 @@ export interface VaultAgentHubSettings {
   taskFolders: string[];
   outputFolders: string[];
   statusJsonPath: string;
+  defaultViewMode: BoardViewMode;
+  includeCheckboxTasks: boolean;
   autoRefresh: boolean;
   refreshDebounceMs: number;
   recentOutputsLimit: number;
   recentWindowDays: number;
+  harnesses: HarnessProfile[];
   statusMapping: StatusMappingConfig;
 }
 
@@ -44,12 +63,20 @@ export interface VaultFileMeta {
 }
 
 export interface AgentTaskItem {
+  id: string;
+  source: TaskSourceKind;
+  line?: number;
+  checked?: boolean;
   path: string;
   title: string;
   folder: string;
   statusRaw: string;
   status: TaskStatusCategory;
   agent: string;
+  harness: string;
+  harnessLabel: string;
+  model: string;
+  effort: EffortLevel | "";
   priority: TaskPriority;
   updatedMs: number;
   summary: string;
@@ -61,6 +88,9 @@ export interface AgentOutputItem {
   title: string;
   folder: string;
   agent: string;
+  harness: string;
+  harnessLabel: string;
+  model: string;
   mtimeMs: number;
   summary: string;
   tags: string[];
@@ -73,14 +103,41 @@ export interface ExternalAgentStatusEntry {
   updatedAt: string;
   updatedMs: number | null;
   note: string;
+  harness: string;
+  model: string;
+  effort: EffortLevel | "";
+  sessionUrl: string;
 }
 
 export interface ExternalAgentStatusSnapshot {
   sourcePath: string;
+  schemaVersion: number;
   exists: boolean;
   parseError: string | null;
   updatedAt: string;
   agents: ExternalAgentStatusEntry[];
+}
+
+export interface HarnessFleetItem {
+  harnessId: string;
+  name: string;
+  enabled: boolean;
+  defaultModel: string;
+  defaultEffort: EffortLevel;
+  runState: AgentRunState | "none";
+  activeTaskCount: number;
+  totalTaskCount: number;
+  recentOutputCount: number;
+  liveAgents: ExternalAgentStatusEntry[];
+}
+
+export interface FolderCandidate {
+  folder: string;
+  statusNoteCount: number;
+  checkboxTaskCount: number;
+  markdownCount: number;
+  score: number;
+  alreadySelected: boolean;
 }
 
 export interface BoardCounts {
@@ -98,6 +155,7 @@ export interface BoardSnapshot {
   tasks: AgentTaskItem[];
   outputs: AgentOutputItem[];
   externalStatus: ExternalAgentStatusSnapshot;
+  fleet: HarnessFleetItem[];
   counts: BoardCounts;
   configuredTaskFoldersExist: boolean;
   configuredOutputFoldersExist: boolean;

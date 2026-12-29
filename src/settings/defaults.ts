@@ -1,4 +1,7 @@
 import type {
+  BoardViewMode,
+  EffortLevel,
+  HarnessProfile,
   StatusMappingConfig,
   TaskStatusCategory,
   VaultAgentHubSettings,
@@ -30,14 +33,115 @@ export const DEFAULT_STATUS_MAPPING: StatusMappingConfig = {
   done: ["done", "completed", "complete", "closed", "resolved", "shipped"],
 };
 
+export const DEFAULT_HARNESSES: readonly HarnessProfile[] = [
+  {
+    id: "orca",
+    name: "Orca",
+    enabled: true,
+    defaultModel: "",
+    defaultEffort: "high",
+    cliTemplate:
+      "orca orchestration worker-start --agent {{harness}} --spec {{prompt}}",
+    aliases: ["orca", "orca-worker", "orca-bot"],
+  },
+  {
+    id: "codex",
+    name: "Codex",
+    enabled: true,
+    defaultModel: "gpt-5.3-codex",
+    defaultEffort: "high",
+    cliTemplate: "codex exec --model {{model}} {{prompt}}",
+    aliases: ["codex", "codex-cli", "openai-codex"],
+  },
+  {
+    id: "antigravity",
+    name: "Antigravity",
+    enabled: true,
+    defaultModel: "",
+    defaultEffort: "high",
+    cliTemplate: "agy --model {{model}} {{prompt}}",
+    aliases: ["antigravity", "agy", "gemini"],
+  },
+  {
+    id: "cursor",
+    name: "Cursor",
+    enabled: true,
+    defaultModel: "",
+    defaultEffort: "medium",
+    cliTemplate: "cursor-agent --model {{model}} {{prompt}}",
+    aliases: ["cursor", "cursor-agent"],
+  },
+  {
+    id: "claude-code",
+    name: "Claude Code",
+    enabled: true,
+    defaultModel: "claude-sonnet-4",
+    defaultEffort: "high",
+    cliTemplate: "claude -p {{prompt}} --model {{model}}",
+    aliases: ["claude-code", "claude", "claude code"],
+  },
+  {
+    id: "grok",
+    name: "Grok CLI",
+    enabled: true,
+    defaultModel: "",
+    defaultEffort: "medium",
+    cliTemplate: "grok --model {{model}} {{prompt}}",
+    aliases: ["grok", "grok-cli", "grok cli"],
+  },
+  {
+    id: "opencode",
+    name: "OpenCode",
+    enabled: true,
+    defaultModel: "",
+    defaultEffort: "medium",
+    cliTemplate: "opencode run --model {{model}} {{prompt}}",
+    aliases: ["opencode", "open-code"],
+  },
+  {
+    id: "dsh",
+    name: "DeepSeek Harness",
+    enabled: true,
+    defaultModel: "",
+    defaultEffort: "medium",
+    cliTemplate:
+      "dsh run --model {{model}} --effort {{effort}} {{prompt}}",
+    aliases: ["dsh", "deepseek", "deepseek-harness", "deepseek harness"],
+  },
+  {
+    id: "openclaw",
+    name: "OpenClaw",
+    enabled: true,
+    defaultModel: "",
+    defaultEffort: "medium",
+    cliTemplate: "openclaw run --model {{model}} {{prompt}}",
+    aliases: ["openclaw", "open-claw"],
+  },
+];
+
+export function cloneDefaultHarnesses(): HarnessProfile[] {
+  return DEFAULT_HARNESSES.map((item) => ({
+    id: item.id,
+    name: item.name,
+    enabled: item.enabled,
+    defaultModel: item.defaultModel,
+    defaultEffort: item.defaultEffort,
+    cliTemplate: item.cliTemplate,
+    aliases: [...item.aliases],
+  }));
+}
+
 export const DEFAULT_SETTINGS: VaultAgentHubSettings = {
   taskFolders: ["Agents/Tasks", "Tasks"],
   outputFolders: ["Agents/Outputs", "Agents"],
   statusJsonPath: "Agents/agent-status.json",
+  defaultViewMode: "board",
+  includeCheckboxTasks: true,
   autoRefresh: true,
   refreshDebounceMs: 400,
   recentOutputsLimit: 12,
   recentWindowDays: 7,
+  harnesses: cloneDefaultHarnesses(),
   statusMapping: {
     todo: [...DEFAULT_STATUS_MAPPING.todo],
     in_progress: [...DEFAULT_STATUS_MAPPING.in_progress],
@@ -58,6 +162,14 @@ export function sanitizeRelativeFolder(raw: string): string {
     end -= 1;
   }
   return trimmed.slice(start, end);
+}
+
+export function sanitizeHarnessId(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
 }
 
 export function parseFolderList(input: string): string[] {
@@ -134,6 +246,92 @@ function readAliasArray(value: unknown, fallback: readonly string[]): string[] {
   return items.length > 0 ? items : [...fallback];
 }
 
+function readEffortLevel(value: unknown, fallback: EffortLevel): EffortLevel {
+  if (typeof value === "string") {
+    const normalized = value.trim().toLowerCase();
+    if (normalized === "low" || normalized === "medium" || normalized === "high") {
+      return normalized;
+    }
+  }
+  return fallback;
+}
+
+function readViewMode(value: unknown, fallback: BoardViewMode): BoardViewMode {
+  if (value === "board" || value === "list") {
+    return value;
+  }
+  return fallback;
+}
+
+function readHarnessArray(value: unknown): HarnessProfile[] {
+  if (!Array.isArray(value)) {
+    return cloneDefaultHarnesses();
+  }
+
+  const defaultsById = new Map<string, HarnessProfile>();
+  for (const profile of DEFAULT_HARNESSES) {
+    defaultsById.set(profile.id, profile);
+  }
+
+  const seen = new Set<string>();
+  const result: HarnessProfile[] = [];
+
+  for (const entry of value) {
+    if (!isRecord(entry)) {
+      continue;
+    }
+    const rawId =
+      typeof entry.id === "string"
+        ? entry.id
+        : typeof entry.name === "string"
+          ? entry.name
+          : "";
+    const id = sanitizeHarnessId(rawId);
+    if (!id || seen.has(id)) {
+      continue;
+    }
+    seen.add(id);
+
+    const base = defaultsById.get(id);
+    const name =
+      typeof entry.name === "string" && entry.name.trim().length > 0
+        ? entry.name.trim()
+        : base?.name ?? id;
+    const enabled =
+      typeof entry.enabled === "boolean"
+        ? entry.enabled
+        : base?.enabled ?? true;
+    const defaultModel =
+      typeof entry.defaultModel === "string"
+        ? entry.defaultModel.trim()
+        : base?.defaultModel ?? "";
+    const defaultEffort = readEffortLevel(
+      entry.defaultEffort,
+      base?.defaultEffort ?? "medium",
+    );
+    const cliTemplate =
+      typeof entry.cliTemplate === "string" && entry.cliTemplate.trim().length > 0
+        ? entry.cliTemplate.trim()
+        : base?.cliTemplate ?? `${id} {{prompt}}`;
+    const aliases = readAliasArray(
+      entry.aliases,
+      base?.aliases ?? [id, name.toLowerCase()],
+    );
+
+    result.push({
+      id,
+      name,
+      enabled,
+      defaultModel,
+      defaultEffort,
+      cliTemplate,
+      aliases,
+    });
+  }
+
+  return result.length > 0 ? result : cloneDefaultHarnesses();
+}
+
 function clampNumber(
   value: unknown,
   fallback: number,
@@ -151,10 +349,13 @@ export function createDefaultSettings(): VaultAgentHubSettings {
     taskFolders: [...DEFAULT_SETTINGS.taskFolders],
     outputFolders: [...DEFAULT_SETTINGS.outputFolders],
     statusJsonPath: DEFAULT_SETTINGS.statusJsonPath,
+    defaultViewMode: DEFAULT_SETTINGS.defaultViewMode,
+    includeCheckboxTasks: DEFAULT_SETTINGS.includeCheckboxTasks,
     autoRefresh: DEFAULT_SETTINGS.autoRefresh,
     refreshDebounceMs: DEFAULT_SETTINGS.refreshDebounceMs,
     recentOutputsLimit: DEFAULT_SETTINGS.recentOutputsLimit,
     recentWindowDays: DEFAULT_SETTINGS.recentWindowDays,
+    harnesses: cloneDefaultHarnesses(),
     statusMapping: {
       todo: [...DEFAULT_STATUS_MAPPING.todo],
       in_progress: [...DEFAULT_STATUS_MAPPING.in_progress],
@@ -204,6 +405,11 @@ export function normalizeSettings(raw: unknown): VaultAgentHubSettings {
       typeof raw.statusJsonPath === "string"
         ? sanitizeRelativeFolder(raw.statusJsonPath)
         : defaults.statusJsonPath,
+    defaultViewMode: readViewMode(raw.defaultViewMode, defaults.defaultViewMode),
+    includeCheckboxTasks:
+      typeof raw.includeCheckboxTasks === "boolean"
+        ? raw.includeCheckboxTasks
+        : defaults.includeCheckboxTasks,
     autoRefresh:
       typeof raw.autoRefresh === "boolean" ? raw.autoRefresh : defaults.autoRefresh,
     refreshDebounceMs: clampNumber(
@@ -224,6 +430,10 @@ export function normalizeSettings(raw: unknown): VaultAgentHubSettings {
       1,
       90,
     ),
+    harnesses:
+      raw.harnesses !== undefined
+        ? readHarnessArray(raw.harnesses)
+        : defaults.harnesses,
     statusMapping,
   });
 }

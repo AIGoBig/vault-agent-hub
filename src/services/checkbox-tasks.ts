@@ -1,0 +1,130 @@
+import { DEFAULT_HARNESSES } from "../settings/defaults";
+import { normalizeEffort, resolveHarness } from "./harness-registry";
+import type {
+  AgentTaskItem,
+  HarnessProfile,
+  VaultFileMeta,
+} from "../types";
+
+const CHECKBOX_LINE_RE = /^(\s*(?:[-*+]|\d+\.)\s+\[)([ xX])(\]\s+)(.+)$/;
+const INLINE_TAG_RE = /(?:^|\s)#([A-Za-z0-9_/-]+)/g;
+
+function extractString(
+  record: Record<string, unknown> | undefined,
+  keys: readonly string[],
+): string {
+  if (!record) {
+    return "";
+  }
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim().length > 0) {
+      return value.trim();
+    }
+  }
+  return "";
+}
+
+export function parseCheckboxTaskLine(
+  lineText: string,
+  lineIndex: number,
+  file: VaultFileMeta,
+  harnesses: readonly HarnessProfile[] = DEFAULT_HARNESSES,
+  fileFrontmatter?: Record<string, unknown>,
+): AgentTaskItem | null {
+  const match = CHECKBOX_LINE_RE.exec(lineText);
+  if (!match) {
+    return null;
+  }
+
+  const marker = match[2];
+  const rawBody = match[4].trim();
+  if (!rawBody) {
+    return null;
+  }
+
+  const checked = marker.toLowerCase() === "x";
+  let rawHarnessTag = "";
+  let rawAgentTag = "";
+  const tags: string[] = [];
+  const seenTags = new Set<string>();
+
+  INLINE_TAG_RE.lastIndex = 0;
+  let tagMatch = INLINE_TAG_RE.exec(rawBody);
+  while (tagMatch !== null) {
+    const tagToken = tagMatch[1];
+    const lowerToken = tagToken.toLowerCase();
+    if (lowerToken.startsWith("harness/")) {
+      rawHarnessTag = tagToken.slice("harness/".length);
+    } else if (lowerToken.startsWith("agent/")) {
+      rawAgentTag = tagToken.slice("agent/".length);
+    } else if (!seenTags.has(lowerToken)) {
+      seenTags.add(lowerToken);
+      tags.push(tagToken);
+    }
+    tagMatch = INLINE_TAG_RE.exec(rawBody);
+  }
+
+  const cleanedTitle = rawBody
+    .replace(/(?:^|\s)#(?:harness|agent)\/[A-Za-z0-9_/-]+/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  const fallbackHarness = extractString(fileFrontmatter, ["harness"]);
+  const fallbackAgent = extractString(fileFrontmatter, [
+    "agent",
+    "owner",
+    "assignee",
+  ]);
+  const fallbackModel = extractString(fileFrontmatter, ["model"]);
+  const fallbackEffort = normalizeEffort(fileFrontmatter?.effort);
+
+  const resolved = resolveHarness(
+    rawHarnessTag || fallbackHarness,
+    rawAgentTag || fallbackAgent,
+    harnesses,
+  );
+
+  return {
+    id: `${file.path}#L${lineIndex}`,
+    source: "checkbox",
+    line: lineIndex,
+    checked,
+    path: file.path,
+    title: cleanedTitle || rawBody,
+    folder: file.folder,
+    statusRaw: checked ? "done" : "todo",
+    status: checked ? "done" : "todo",
+    agent: rawAgentTag || fallbackAgent || resolved.label,
+    harness: resolved.id,
+    harnessLabel: resolved.label,
+    model: fallbackModel || resolved.profile?.defaultModel || "",
+    effort: fallbackEffort || resolved.profile?.defaultEffort || "",
+    priority: "none",
+    updatedMs: file.mtimeMs,
+    summary: `From ${file.basename} (line ${lineIndex + 1})`,
+    tags,
+  };
+}
+
+export function toggleCheckboxLineInContent(
+  content: string,
+  lineIndex: number,
+  targetChecked: boolean,
+): string {
+  const usesCrlf = content.includes("\r\n");
+  const lines = usesCrlf ? content.split("\r\n") : content.split("\n");
+  if (lineIndex < 0 || lineIndex >= lines.length) {
+    return content;
+  }
+
+  const currentLine = lines[lineIndex];
+  const match = CHECKBOX_LINE_RE.exec(currentLine);
+  if (!match) {
+    return content;
+  }
+
+  const nextMarker = targetChecked ? "x" : " ";
+  lines[lineIndex] = `${match[1]}${nextMarker}${match[3]}${match[4]}`;
+  return lines.join(usesCrlf ? "\r\n" : "\n");
+}

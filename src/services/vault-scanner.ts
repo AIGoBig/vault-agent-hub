@@ -1,15 +1,29 @@
 import { App, TFile, TFolder, normalizePath } from "obsidian";
 import {
+  parseCheckboxTaskLine,
+  toggleCheckboxLineInContent,
+} from "./checkbox-tasks";
+import {
+  aggregateFolderCandidates,
+  type FolderFileObservation,
+} from "./folder-detector";
+import {
   computeBoardCounts,
   extractOutputFromMetadata,
   extractTaskFromMetadata,
   parseExternalAgentStatusJson,
+  statusCategoryToFrontmatterValue,
 } from "./frontmatter-parser";
+import { computeHarnessFleet } from "./harness-registry";
 import type {
   AgentOutputItem,
   AgentTaskItem,
   BoardSnapshot,
+  EffortLevel,
   ExternalAgentStatusSnapshot,
+  FolderCandidate,
+  TaskPriority,
+  TaskStatusCategory,
   VaultAgentHubSettings,
   VaultFileMeta,
 } from "../types";
@@ -17,6 +31,17 @@ import type {
 export interface SampleWorkspaceResult {
   createdFiles: string[];
   skippedFiles: string[];
+}
+
+export interface CreateTaskNoteInput {
+  title: string;
+  folder: string;
+  harness: string;
+  model: string;
+  effort: EffortLevel;
+  priority: TaskPriority;
+  summary: string;
+  tags: string[];
 }
 
 function collectMarkdownFilesInFolder(folder: TFolder, out: TFile[]): void {
@@ -92,17 +117,32 @@ function getFrontmatterRecord(
   return cache.frontmatter;
 }
 
+function hasFrontmatterStatus(
+  frontmatter: Record<string, unknown> | undefined,
+): boolean {
+  if (!frontmatter) {
+    return false;
+  }
+  return (
+    (typeof frontmatter.status === "string" &&
+      frontmatter.status.trim().length > 0) ||
+    (typeof frontmatter.state === "string" &&
+      frontmatter.state.trim().length > 0)
+  );
+}
+
 async function readExternalAgentStatus(
   app: App,
-  statusJsonPath: string,
+  settings: VaultAgentHubSettings,
 ): Promise<ExternalAgentStatusSnapshot> {
-  const normalizedPath = statusJsonPath.trim()
-    ? normalizePath(statusJsonPath.trim())
+  const normalizedPath = settings.statusJsonPath.trim()
+    ? normalizePath(settings.statusJsonPath.trim())
     : "";
 
   if (!normalizedPath) {
     return {
       sourcePath: "",
+      schemaVersion: 2,
       exists: false,
       parseError: null,
       updatedAt: "",
@@ -114,6 +154,7 @@ async function readExternalAgentStatus(
   if (!(abstractFile instanceof TFile)) {
     return {
       sourcePath: normalizedPath,
+      schemaVersion: 2,
       exists: false,
       parseError: null,
       updatedAt: "",
@@ -123,16 +164,68 @@ async function readExternalAgentStatus(
 
   try {
     const content = await app.vault.cachedRead(abstractFile);
-    return parseExternalAgentStatusJson(content, normalizedPath);
+    return parseExternalAgentStatusJson(
+      content,
+      normalizedPath,
+      settings.harnesses,
+    );
   } catch {
     return {
       sourcePath: normalizedPath,
+      schemaVersion: 2,
       exists: true,
       parseError: "Unable to read status file.",
       updatedAt: "",
       agents: [],
     };
   }
+}
+
+async function extractCheckboxTasksFromFile(
+  app: App,
+  file: TFile,
+  settings: VaultAgentHubSettings,
+  frontmatter: Record<string, unknown> | undefined,
+): Promise<AgentTaskItem[]> {
+  const cache = app.metadataCache.getFileCache(file);
+  const listItems = cache?.listItems;
+  if (!listItems || listItems.length === 0) {
+    return [];
+  }
+
+  const taskLineNumbers: number[] = [];
+  for (const item of listItems) {
+    if (typeof item.task === "string") {
+      taskLineNumbers.push(item.position.start.line);
+    }
+  }
+  if (taskLineNumbers.length === 0) {
+    return [];
+  }
+
+  const content = await app.vault.cachedRead(file);
+  const lines = content.split(/\r?\n/);
+  const fileMeta = toVaultFileMeta(file);
+  const tasks: AgentTaskItem[] = [];
+
+  for (const lineNumber of taskLineNumbers) {
+    const lineText = lines[lineNumber];
+    if (typeof lineText !== "string") {
+      continue;
+    }
+    const parsed = parseCheckboxTaskLine(
+      lineText,
+      lineNumber,
+      fileMeta,
+      settings.harnesses,
+      frontmatter,
+    );
+    if (parsed) {
+      tasks.push(parsed);
+    }
+  }
+
+  return tasks;
 }
 
 export async function scanVaultBoard(
@@ -142,16 +235,42 @@ export async function scanVaultBoard(
   const nowMs = Date.now();
 
   const taskScan = collectUniqueMarkdownFiles(app, settings.taskFolders);
-  const tasks: AgentTaskItem[] = taskScan.files.map((file) =>
-    extractTaskFromMetadata(
-      toVaultFileMeta(file),
-      getFrontmatterRecord(app, file),
-      settings.statusMapping,
-      getInlineTags(app, file),
-    ),
-  );
+  const tasks: AgentTaskItem[] = [];
+  const taskPathSet = new Set<string>();
 
-  const taskPathSet = new Set(tasks.map((task) => task.path));
+  for (const file of taskScan.files) {
+    const frontmatter = getFrontmatterRecord(app, file);
+    const hasStatus = hasFrontmatterStatus(frontmatter);
+
+    let checkboxTasks: AgentTaskItem[] = [];
+    if (settings.includeCheckboxTasks) {
+      checkboxTasks = await extractCheckboxTasksFromFile(
+        app,
+        file,
+        settings,
+        frontmatter,
+      );
+    }
+
+    if (hasStatus || checkboxTasks.length === 0) {
+      tasks.push(
+        extractTaskFromMetadata(
+          toVaultFileMeta(file),
+          frontmatter,
+          settings.statusMapping,
+          getInlineTags(app, file),
+          settings.harnesses,
+        ),
+      );
+      taskPathSet.add(file.path);
+    }
+
+    if (checkboxTasks.length > 0) {
+      tasks.push(...checkboxTasks);
+      taskPathSet.add(file.path);
+    }
+  }
+
   const outputScan = collectUniqueMarkdownFiles(app, settings.outputFolders);
   const allOutputs: AgentOutputItem[] = outputScan.files
     .filter((file) => !taskPathSet.has(file.path))
@@ -160,18 +279,23 @@ export async function scanVaultBoard(
         toVaultFileMeta(file),
         getFrontmatterRecord(app, file),
         getInlineTags(app, file),
+        settings.harnesses,
       ),
     )
     .sort((a, b) => b.mtimeMs - a.mtimeMs);
 
-  const externalStatus = await readExternalAgentStatus(
-    app,
-    settings.statusJsonPath,
-  );
-
+  const externalStatus = await readExternalAgentStatus(app, settings);
   const counts = computeBoardCounts(
     tasks,
     allOutputs,
+    nowMs,
+    settings.recentWindowDays,
+  );
+  const fleet = computeHarnessFleet(
+    settings.harnesses,
+    tasks,
+    allOutputs,
+    externalStatus,
     nowMs,
     settings.recentWindowDays,
   );
@@ -180,11 +304,153 @@ export async function scanVaultBoard(
     tasks,
     outputs: allOutputs.slice(0, settings.recentOutputsLimit),
     externalStatus,
+    fleet,
     counts,
     configuredTaskFoldersExist: taskScan.existingFolderCount > 0,
     configuredOutputFoldersExist: outputScan.existingFolderCount > 0,
     scannedAtMs: nowMs,
   };
+}
+
+export function detectVaultFolderCandidates(
+  app: App,
+  selectedFolders: readonly string[],
+): FolderCandidate[] {
+  const markdownFiles = app.vault.getMarkdownFiles();
+  const observations: FolderFileObservation[] = [];
+
+  for (const file of markdownFiles) {
+    const folder = file.parent ? file.parent.path : "";
+    if (!folder) {
+      continue;
+    }
+    const cache = app.metadataCache.getFileCache(file);
+    const hasStatus = hasFrontmatterStatus(cache?.frontmatter);
+    let checkboxCount = 0;
+    if (cache?.listItems) {
+      for (const item of cache.listItems) {
+        if (typeof item.task === "string") {
+          checkboxCount += 1;
+        }
+      }
+    }
+    observations.push({
+      folder,
+      hasStatusFrontmatter: hasStatus,
+      checkboxTaskCount: checkboxCount,
+    });
+  }
+
+  return aggregateFolderCandidates(observations, selectedFolders);
+}
+
+export async function updateTaskFrontmatterStatus(
+  app: App,
+  filePath: string,
+  nextStatus: TaskStatusCategory,
+): Promise<boolean> {
+  const abstractFile = app.vault.getAbstractFileByPath(normalizePath(filePath));
+  if (!(abstractFile instanceof TFile)) {
+    return false;
+  }
+
+  await app.fileManager.processFrontMatter(
+    abstractFile,
+    (frontmatter: Record<string, unknown>) => {
+      frontmatter.status = statusCategoryToFrontmatterValue(nextStatus);
+      frontmatter.updated = new Date().toISOString();
+    },
+  );
+  return true;
+}
+
+export async function toggleCheckboxTaskInVault(
+  app: App,
+  filePath: string,
+  lineIndex: number,
+  nextChecked: boolean,
+): Promise<boolean> {
+  const abstractFile = app.vault.getAbstractFileByPath(normalizePath(filePath));
+  if (!(abstractFile instanceof TFile)) {
+    return false;
+  }
+
+  await app.vault.process(abstractFile, (content) =>
+    toggleCheckboxLineInContent(content, lineIndex, nextChecked),
+  );
+  return true;
+}
+
+function sanitizeFileName(rawTitle: string): string {
+  const cleaned = rawTitle
+    .trim()
+    .replace(/[\\/:*?"<>|]/g, "-")
+    .replace(/\s+/g, " ")
+    .slice(0, 80)
+    .trim();
+  return cleaned || "Agent task";
+}
+
+function yamlScalar(value: string): string {
+  if (/[:#[\]{},&*!|>'"%@`]/.test(value) || value.trim() !== value) {
+    return JSON.stringify(value);
+  }
+  return value;
+}
+
+export async function createAgentTaskNote(
+  app: App,
+  input: CreateTaskNoteInput,
+): Promise<TFile> {
+  const folder = normalizePath(input.folder.trim() || "Agents/Tasks");
+  await ensureFolderExists(app, folder);
+
+  const baseName = sanitizeFileName(input.title);
+  let targetPath = normalizePath(`${folder}/${baseName}.md`);
+  let suffix = 2;
+  while (app.vault.getAbstractFileByPath(targetPath)) {
+    targetPath = normalizePath(`${folder}/${baseName} ${suffix}.md`);
+    suffix += 1;
+  }
+
+  const nowIso = new Date().toISOString();
+  const frontmatterLines: string[] = [
+    "---",
+    `title: ${yamlScalar(input.title.trim())}`,
+    "status: todo",
+  ];
+  if (input.harness.trim()) {
+    frontmatterLines.push(`harness: ${yamlScalar(input.harness.trim())}`);
+  }
+  if (input.model.trim()) {
+    frontmatterLines.push(`model: ${yamlScalar(input.model.trim())}`);
+  }
+  frontmatterLines.push(`effort: ${input.effort}`);
+  if (input.priority !== "none") {
+    frontmatterLines.push(`priority: ${input.priority}`);
+  }
+  frontmatterLines.push(`updated: ${nowIso}`);
+  if (input.summary.trim()) {
+    frontmatterLines.push(`summary: ${yamlScalar(input.summary.trim())}`);
+  }
+  if (input.tags.length > 0) {
+    frontmatterLines.push("tags:");
+    for (const tag of input.tags) {
+      frontmatterLines.push(`  - ${yamlScalar(tag)}`);
+    }
+  }
+  frontmatterLines.push("---", "");
+
+  const bodyLines = [`# ${input.title.trim()}`, ""];
+  if (input.summary.trim()) {
+    bodyLines.push(input.summary.trim(), "");
+  }
+  bodyLines.push("## Notes", "", "- ", "");
+
+  return app.vault.create(
+    targetPath,
+    `${frontmatterLines.join("\n")}\n${bodyLines.join("\n")}`,
+  );
 }
 
 export function isPathRelevantToSettings(
@@ -262,7 +528,9 @@ export async function createSampleWorkspace(
         "---",
         "title: Audit weekly research digest",
         "status: in-progress",
-        "agent: Research Agent",
+        "harness: claude-code",
+        "model: claude-sonnet-4",
+        "effort: high",
         "priority: high",
         `updated: ${nowIso}`,
         "summary: Synthesizing 14 paper summaries into a concise reading brief.",
@@ -283,10 +551,12 @@ export async function createSampleWorkspace(
         "---",
         "title: Draft release changelog",
         "status: needs-review",
-        "agent: Docs Agent",
+        "harness: codex",
+        "model: gpt-5.3-codex",
+        "effort: high",
         "priority: medium",
         `updated: ${nowIso}`,
-        "summary: Draft notes ready for human sign-off before tagging v0.1.0.",
+        "summary: Draft notes ready for human sign-off before tagging a release.",
         "tags:",
         "  - docs",
         "  - release",
@@ -304,7 +574,8 @@ export async function createSampleWorkspace(
         "---",
         "title: Triage incoming reading inbox",
         "status: todo",
-        "agent: Triage Agent",
+        "harness: orca",
+        "effort: medium",
         "priority: low",
         `updated: ${todayIso}`,
         "summary: Tag clipped articles by topic and archive duplicates.",
@@ -325,7 +596,8 @@ export async function createSampleWorkspace(
         "---",
         "title: Index architecture notes",
         "status: done",
-        "agent: Knowledge Agent",
+        "harness: antigravity",
+        "effort: high",
         "priority: medium",
         `updated: ${todayIso}`,
         "summary: Linked 9 architecture decision records into the master index.",
@@ -341,11 +613,23 @@ export async function createSampleWorkspace(
       ].join("\n"),
     },
     {
+      path: `${taskFolder}/Weekly agent checklist.md`,
+      content: [
+        "# Weekly agent checklist",
+        "",
+        "- [ ] Verify nightly summary outputs #harness/codex #qa",
+        "- [ ] Review open research questions #harness/claude-code #research",
+        "- [x] Sync vault folder index #harness/orca #maintenance",
+        "",
+      ].join("\n"),
+    },
+    {
       path: `${outputFolder}/${todayIso} Research digest brief.md`,
       content: [
         "---",
         "title: Weekly research digest brief",
-        "agent: Research Agent",
+        "harness: claude-code",
+        "model: claude-sonnet-4",
         "summary: Top 5 insights distilled from this week's saved papers.",
         "tags:",
         "  - output",
@@ -364,7 +648,8 @@ export async function createSampleWorkspace(
       content: [
         "---",
         "title: Knowledge graph audit",
-        "agent: Knowledge Agent",
+        "harness: codex",
+        "model: gpt-5.3-codex",
         "summary: Checked 42 notes for missing frontmatter fields and orphan links.",
         "tags:",
         "  - output",
@@ -381,24 +666,33 @@ export async function createSampleWorkspace(
       path: statusJsonPath,
       content: `${JSON.stringify(
         {
+          schemaVersion: 2,
           updatedAt: nowIso,
           agents: [
             {
-              name: "Research Agent",
+              name: "Research Worker",
+              harness: "claude-code",
+              model: "claude-sonnet-4",
+              effort: "high",
               state: "running",
               task: "Audit weekly research digest",
               updatedAt: nowIso,
             },
             {
-              name: "Docs Agent",
+              name: "Release Builder",
+              harness: "codex",
+              model: "gpt-5.3-codex",
+              effort: "high",
               state: "idle",
               task: "Draft release changelog",
               updatedAt: nowIso,
             },
             {
-              name: "Triage Agent",
+              name: "Coordinator",
+              harness: "orca",
+              effort: "medium",
               state: "blocked",
-              task: "Waiting for inbox folder sync",
+              task: "Waiting for inbox folder approval",
               updatedAt: nowIso,
             },
           ],
