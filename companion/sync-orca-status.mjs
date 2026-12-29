@@ -7,19 +7,36 @@
  * This script is never imported by `src/` or bundled into `main.js`.
  */
 
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 
 const DEFAULT_OUTPUT_REL = "Agents/agent-status.json";
+const DEFAULT_MAX_BOTS = 25;
+const DEFAULT_CONCURRENCY = 6;
+const DEFAULT_MAX_ENTRIES = 40;
+const FALLBACK_RECENT_IDLE_LIMIT = 5;
+
+const STATE_PRIORITY = {
+  error: 0,
+  blocked: 1,
+  running: 2,
+  idle: 3,
+  unknown: 4,
+};
 
 export function parseCliArgs(argv) {
   const options = {
     vault: "",
     output: DEFAULT_OUTPUT_REL,
     bot: "",
+    includeCompleted: false,
+    includeRemote: false,
     dryRun: false,
     help: false,
   };
@@ -30,6 +47,10 @@ export function parseCliArgs(argv) {
       options.help = true;
     } else if (arg === "--dry-run") {
       options.dryRun = true;
+    } else if (arg === "--include-completed") {
+      options.includeCompleted = true;
+    } else if (arg === "--include-remote") {
+      options.includeRemote = true;
     } else if (arg === "--vault" && i + 1 < argv.length) {
       options.vault = argv[i + 1];
       i += 1;
@@ -45,14 +66,47 @@ export function parseCliArgs(argv) {
   return options;
 }
 
-function asArray(parsed) {
-  if (Array.isArray(parsed)) {
-    return parsed;
+function unwrapRpcEnvelope(parsed) {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: true, payload: parsed, botName: "" };
   }
-  if (parsed && typeof parsed === "object") {
-    for (const key of ["items", "work", "workers", "rows", "data", "results"]) {
-      if (Array.isArray(parsed[key])) {
-        return parsed[key];
+  if (parsed.ok === false) {
+    return { ok: false, payload: null, botName: "" };
+  }
+  if (
+    parsed.result &&
+    typeof parsed.result === "object" &&
+    !Array.isArray(parsed.result)
+  ) {
+    const botName =
+      typeof parsed.result.botName === "string"
+        ? parsed.result.botName.trim()
+        : "";
+    return { ok: true, payload: parsed.result, botName };
+  }
+  const botName =
+    typeof parsed.botName === "string" ? parsed.botName.trim() : "";
+  return { ok: true, payload: parsed, botName };
+}
+
+function asArray(payload, preferredKeys = []) {
+  if (Array.isArray(payload)) {
+    return payload;
+  }
+  if (payload && typeof payload === "object") {
+    const keys = [
+      ...preferredKeys,
+      "items",
+      "work",
+      "workers",
+      "bots",
+      "rows",
+      "data",
+      "results",
+    ];
+    for (const key of keys) {
+      if (Array.isArray(payload[key])) {
+        return payload[key];
       }
     }
   }
@@ -72,6 +126,36 @@ function readFirstString(obj, keys) {
   return "";
 }
 
+function readNestedName(value) {
+  if (typeof value === "string" && value.trim().length > 0) {
+    return value.trim();
+  }
+  if (value && typeof value === "object") {
+    return readFirstString(value, ["name", "title", "id"]);
+  }
+  return "";
+}
+
+function readTimestampIso(obj, keys) {
+  if (!obj || typeof obj !== "object") {
+    return "";
+  }
+  for (const key of keys) {
+    const value = obj[key];
+    if (typeof value === "string" && value.trim().length > 0) {
+      return value.trim();
+    }
+    if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+      const ms = value > 10_000_000_000 ? value : value * 1000;
+      const date = new Date(ms);
+      if (Number.isFinite(date.getTime())) {
+        return date.toISOString();
+      }
+    }
+  }
+  return "";
+}
+
 function mapOrcaState(rawState) {
   const token = String(rawState || "")
     .trim()
@@ -81,7 +165,8 @@ function mapOrcaState(rawState) {
     token === "running" ||
     token === "working" ||
     token === "in-progress" ||
-    token === "active"
+    token === "active" ||
+    token === "busy"
   ) {
     return "running";
   }
@@ -89,11 +174,17 @@ function mapOrcaState(rawState) {
     token === "blocked" ||
     token === "waiting" ||
     token === "needs-you" ||
+    token === "needs-input" ||
     token === "paused"
   ) {
     return "blocked";
   }
-  if (token === "failed" || token === "error" || token === "crashed") {
+  if (
+    token === "failed" ||
+    token === "error" ||
+    token === "crashed" ||
+    token === "abandoned"
+  ) {
     return "error";
   }
   if (
@@ -101,7 +192,9 @@ function mapOrcaState(rawState) {
     token === "done" ||
     token === "completed" ||
     token === "succeeded" ||
-    token === "planned"
+    token === "planned" ||
+    token === "canceled" ||
+    token === "cancelled"
   ) {
     return "idle";
   }
@@ -121,7 +214,114 @@ function sanitizeUrl(rawUrl) {
   return "";
 }
 
-export function parseOrcaWorkJson(rawJson) {
+function extractPrOrLinkUrl(row) {
+  const direct = sanitizeUrl(
+    readFirstString(row, ["sessionUrl", "prUrl", "pr_url", "url", "link"]),
+  );
+  if (direct) {
+    return direct;
+  }
+  if (typeof row.pr === "string") {
+    const prUrl = sanitizeUrl(row.pr);
+    if (prUrl) {
+      return prUrl;
+    }
+  } else if (row.pr && typeof row.pr === "object") {
+    const prUrl = sanitizeUrl(readFirstString(row.pr, ["url", "html_url"]));
+    if (prUrl) {
+      return prUrl;
+    }
+  }
+  if (Array.isArray(row.links)) {
+    for (const link of row.links) {
+      if (!link || typeof link !== "object") {
+        continue;
+      }
+      const candidate =
+        sanitizeUrl(readFirstString(link, ["url", "href"])) ||
+        (link.pr && typeof link.pr === "object"
+          ? sanitizeUrl(readFirstString(link.pr, ["url", "html_url"]))
+          : "");
+      if (candidate) {
+        return candidate;
+      }
+    }
+  }
+  return "";
+}
+
+function inferHarnessFromItemLinks(links) {
+  if (!Array.isArray(links)) {
+    return "";
+  }
+  for (const link of links) {
+    if (!link || typeof link !== "object") {
+      continue;
+    }
+    if (
+      link.kind === "dispatch" &&
+      (link.state === "working" || link.state === "running")
+    ) {
+      const agent = readFirstString(link, ["agent", "harness"]);
+      if (agent) {
+        return agent;
+      }
+    }
+  }
+  for (const link of links) {
+    if (!link || typeof link !== "object") {
+      continue;
+    }
+    const agent = readFirstString(link, ["agent", "harness"]);
+    if (agent) {
+      return agent;
+    }
+  }
+  return "";
+}
+
+export function parseOrcaBotsJson(rawJson, options = {}) {
+  if (!rawJson || !rawJson.trim()) {
+    return [];
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return [];
+  }
+  const envelope = unwrapRpcEnvelope(parsed);
+  if (!envelope.ok) {
+    return [];
+  }
+
+  const includeRemote = Boolean(options.includeRemote);
+  return asArray(envelope.payload, ["bots"])
+    .filter((row) => row && typeof row === "object")
+    .filter((row) => {
+      if (includeRemote) {
+        return true;
+      }
+      return !row.server;
+    })
+    .map((row) => {
+      const name = readFirstString(row, ["name", "id"]);
+      const agent = readFirstString(row, ["agent", "harness"]) || "orca";
+      const environment =
+        row.server && typeof row.server === "object"
+          ? readFirstString(row.server, ["on", "name"])
+          : "";
+      return {
+        name,
+        agent,
+        paused: Boolean(row.paused),
+        environment,
+      };
+    })
+    .filter((bot) => bot.name.length > 0);
+}
+
+export function parseOrcaWorkJson(rawJson, options = {}) {
   if (!rawJson || !rawJson.trim()) {
     return [];
   }
@@ -132,35 +332,53 @@ export function parseOrcaWorkJson(rawJson) {
     return [];
   }
 
-  return asArray(parsed)
+  const envelope = unwrapRpcEnvelope(parsed);
+  if (!envelope.ok) {
+    return [];
+  }
+
+  const botName = options.botName || envelope.botName || "";
+  const defaultHarness = options.defaultHarness || "";
+
+  return asArray(envelope.payload, ["items", "work", "workers"])
     .filter((row) => row && typeof row === "object")
     .map((row, index) => {
-      const name =
-        readFirstString(row, ["worker", "name", "agent", "title", "id"]) ||
-        `Orca Worker ${index + 1}`;
+      const workspace = readFirstString(row, ["workspace"]);
+      const explicitName = readFirstString(row, ["worker", "name"]);
+      let name = explicitName;
+      if (!name) {
+        if (botName && workspace) {
+          name = `${botName} (${workspace})`;
+        } else if (botName) {
+          name = botName;
+        } else {
+          name =
+            workspace ||
+            readFirstString(row, ["agent", "title", "id"]) ||
+            `Orca Worker ${index + 1}`;
+        }
+      }
+
       const harness =
         readFirstString(row, ["harness", "agentType", "agent", "runner"]) ||
+        defaultHarness ||
         "orca";
       const model = readFirstString(row, ["model"]);
       const effort = readFirstString(row, ["effort", "reasoningEffort"]);
       const state = mapOrcaState(
         readFirstString(row, ["state", "status", "lifecycle"]),
       );
-      const task = readFirstString(row, [
-        "task",
-        "subject",
-        "title",
-        "source",
-        "summary",
-      ]);
-      const updatedAt = readFirstString(row, [
+      const task =
+        readFirstString(row, ["task", "subject", "title", "summary"]) ||
+        readNestedName(row.source);
+      const updatedAt = readTimestampIso(row, [
         "updatedAt",
         "updated_at",
         "lastUpdated",
+        "settledAt",
+        "startedAt",
       ]);
-      const sessionUrl = sanitizeUrl(
-        readFirstString(row, ["sessionUrl", "prUrl", "pr_url", "url", "link"]),
-      );
+      const sessionUrl = extractPrOrLinkUrl(row);
 
       const entry = {
         name,
@@ -184,7 +402,7 @@ export function parseOrcaWorkJson(rawJson) {
     });
 }
 
-export function parseOrcaItemsJson(rawJson) {
+export function parseOrcaItemsJson(rawJson, options = {}) {
   if (!rawJson || !rawJson.trim()) {
     return [];
   }
@@ -195,27 +413,44 @@ export function parseOrcaItemsJson(rawJson) {
     return [];
   }
 
-  return asArray(parsed)
+  const envelope = unwrapRpcEnvelope(parsed);
+  if (!envelope.ok) {
+    return [];
+  }
+
+  const envelopeBotName = options.botName || envelope.botName || "";
+  const defaultHarness = options.defaultHarness || "";
+
+  return asArray(envelope.payload, ["items"])
     .filter((row) => row && typeof row === "object")
     .map((row, index) => {
       const title =
         readFirstString(row, ["title", "subject", "summary", "id"]) ||
         `Orca Item ${index + 1}`;
       const botName =
-        readFirstString(row, ["bot", "owner", "assignee"]) || "Orca Bot";
+        readFirstString(row, ["bot"]) ||
+        readNestedName(row.assignee) ||
+        readNestedName(row.owner) ||
+        envelopeBotName ||
+        "Orca Bot";
+      const harness =
+        readFirstString(row, ["harness", "agent"]) ||
+        inferHarnessFromItemLinks(row.links) ||
+        defaultHarness ||
+        "orca";
       const state = mapOrcaState(readFirstString(row, ["status", "state"]));
-      const updatedAt = readFirstString(row, [
+      const updatedAt = readTimestampIso(row, [
         "updatedAt",
+        "lastActivityAt",
         "updated_at",
         "modifiedAt",
+        "createdAt",
       ]);
-      const sessionUrl = sanitizeUrl(
-        readFirstString(row, ["url", "prUrl", "link"]),
-      );
+      const sessionUrl = extractPrOrLinkUrl(row);
 
       const entry = {
         name: botName,
-        harness: "orca",
+        harness,
         state,
         task: title,
       };
@@ -229,56 +464,194 @@ export function parseOrcaItemsJson(rawJson) {
     });
 }
 
-export function buildStatusPayload(workEntries, itemEntries, nowIso) {
+export function buildStatusPayload(workEntries, itemEntries, nowIso, options = {}) {
   const timestamp = nowIso || new Date().toISOString();
+  const maxEntries =
+    typeof options.maxEntries === "number" && options.maxEntries > 0
+      ? options.maxEntries
+      : DEFAULT_MAX_ENTRIES;
   const seen = new Set();
-  const agents = [];
+  const merged = [];
 
   for (const entry of [...workEntries, ...itemEntries]) {
-    const key = `${entry.name}::${entry.task}`;
+    const key = `${entry.name}::${entry.harness}::${entry.task}`;
     if (seen.has(key)) {
       continue;
     }
     seen.add(key);
-    agents.push({
+    merged.push({
       ...entry,
       updatedAt: entry.updatedAt || timestamp,
     });
   }
 
+  merged.sort((a, b) => {
+    const pA = STATE_PRIORITY[a.state] ?? 4;
+    const pB = STATE_PRIORITY[b.state] ?? 4;
+    if (pA !== pB) {
+      return pA - pB;
+    }
+    const tA = Date.parse(a.updatedAt || "") || 0;
+    const tB = Date.parse(b.updatedAt || "") || 0;
+    return tB - tA;
+  });
+
   return {
     schemaVersion: 2,
     source: "orca-cli",
     updatedAt: timestamp,
-    agents,
+    agents: merged.slice(0, maxEntries),
   };
 }
 
-function runOrcaCommand(args) {
+async function runOrcaCommand(args) {
   try {
-    return execFileSync("orca", args, {
+    const { stdout } = await execFileAsync("orca", args, {
       encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
       timeout: 15_000,
+      maxBuffer: 4 * 1024 * 1024,
     });
+    return stdout || "";
   } catch {
     return "";
   }
 }
 
+async function mapWithConcurrency(items, limit, worker) {
+  const results = new Array(items.length);
+  let cursor = 0;
+
+  async function runNext() {
+    while (cursor < items.length) {
+      const current = cursor;
+      cursor += 1;
+      results[current] = await worker(items[current], current);
+    }
+  }
+
+  const count = Math.min(limit, items.length);
+  await Promise.all(Array.from({ length: count }, () => runNext()));
+  return results;
+}
+
+function filterWorkEntriesForLiveView(workEntries, includeCompleted) {
+  if (includeCompleted) {
+    return workEntries;
+  }
+  const active = workEntries.filter(
+    (entry) =>
+      entry.state === "running" ||
+      entry.state === "blocked" ||
+      entry.state === "error",
+  );
+  if (active.length > 0) {
+    return active;
+  }
+  return workEntries
+    .slice()
+    .sort((a, b) => {
+      const tA = Date.parse(a.updatedAt || "") || 0;
+      const tB = Date.parse(b.updatedAt || "") || 0;
+      return tB - tA;
+    })
+    .slice(0, FALLBACK_RECENT_IDLE_LIMIT);
+}
+
 function printUsage() {
   console.log(`Usage:
-  node companion/sync-orca-status.mjs --vault <path-to-vault> [--output Agents/agent-status.json] [--bot <name>] [--dry-run]
+  node companion/sync-orca-status.mjs --vault <path-to-vault> [--output Agents/agent-status.json] [--bot <name>] [--include-completed] [--include-remote] [--dry-run]
 
 Options:
   --vault <path>       Absolute or relative path to your Obsidian vault (required)
   --output <rel-path>  Vault-relative JSON output path (default: ${DEFAULT_OUTPUT_REL})
-  --bot <name>         Optional Orca bot name filter
+  --bot <name>         Optional Orca bot name filter (discovers all local bots when omitted)
+  --include-completed  Include historical completed worker entries
+  --include-remote     Also query bots hosted on paired remote Orca servers
   --dry-run            Print Schema v2 JSON to stdout instead of writing to disk
   --help               Show this help message`);
 }
 
-function main() {
+async function collectOrcaEntries(options) {
+  const bots = [];
+
+  if (options.bot) {
+    const botsRaw = await runOrcaCommand(["bot", "list", "--json"]);
+    const discovered = parseOrcaBotsJson(botsRaw, { includeRemote: true });
+    const matched = discovered.find((bot) => bot.name === options.bot);
+    bots.push(
+      matched || {
+        name: options.bot,
+        agent: "orca",
+        paused: false,
+        environment: "",
+      },
+    );
+  } else {
+    const botsRaw = await runOrcaCommand(["bot", "list", "--json"]);
+    const discovered = parseOrcaBotsJson(botsRaw, {
+      includeRemote: options.includeRemote,
+    });
+    bots.push(...discovered.slice(0, DEFAULT_MAX_BOTS));
+  }
+
+  if (bots.length === 0) {
+    // Fallback for invocations running directly inside an Orca bot chat context
+    const [workRaw, itemRaw] = await Promise.all([
+      runOrcaCommand(["bot", "work", "list", "--json"]),
+      runOrcaCommand(["bot", "item", "list", "--limit", "15", "--json"]),
+    ]);
+    return {
+      workEntries: filterWorkEntriesForLiveView(
+        parseOrcaWorkJson(workRaw),
+        options.includeCompleted,
+      ),
+      itemEntries: parseOrcaItemsJson(itemRaw),
+    };
+  }
+
+  const perBotResults = await mapWithConcurrency(
+    bots,
+    DEFAULT_CONCURRENCY,
+    async (bot) => {
+      const envArgs = bot.environment
+        ? ["--environment", bot.environment]
+        : [];
+      const [workRaw, itemRaw] = await Promise.all([
+        runOrcaCommand(["bot", "work", "list", "--bot", bot.name, ...envArgs, "--json"]),
+        runOrcaCommand([
+          "bot",
+          "item",
+          "list",
+          "--bot",
+          bot.name,
+          ...envArgs,
+          "--limit",
+          "10",
+          "--json",
+        ]),
+      ]);
+      const parseOpts = { botName: bot.name, defaultHarness: bot.agent };
+      return {
+        work: parseOrcaWorkJson(workRaw, parseOpts),
+        items: parseOrcaItemsJson(itemRaw, parseOpts),
+      };
+    },
+  );
+
+  const allWork = [];
+  const allItems = [];
+  for (const res of perBotResults) {
+    allWork.push(...res.work);
+    allItems.push(...res.items);
+  }
+
+  return {
+    workEntries: filterWorkEntriesForLiveView(allWork, options.includeCompleted),
+    itemEntries: allItems,
+  };
+}
+
+async function main() {
   const options = parseCliArgs(process.argv.slice(2));
   if (options.help) {
     printUsage();
@@ -290,14 +663,8 @@ function main() {
     process.exit(1);
   }
 
-  const botArgs = options.bot ? ["--bot", options.bot] : [];
-  const workRaw = runOrcaCommand(["bot", "work", "list", ...botArgs, "--json"]);
-  const itemRaw = runOrcaCommand(["bot", "item", "list", ...botArgs, "--json"]);
-
-  const payload = buildStatusPayload(
-    parseOrcaWorkJson(workRaw),
-    parseOrcaItemsJson(itemRaw),
-  );
+  const { workEntries, itemEntries } = await collectOrcaEntries(options);
+  const payload = buildStatusPayload(workEntries, itemEntries);
   const serialized = `${JSON.stringify(payload, null, 2)}\n`;
 
   if (options.dryRun) {
@@ -323,5 +690,5 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(resolve(process.argv[1])).href
 ) {
-  main();
+  void main();
 }

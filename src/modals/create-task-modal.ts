@@ -1,4 +1,12 @@
-import { App, Modal, Notice, Setting, TFile, TextComponent } from "obsidian";
+import {
+  App,
+  Component,
+  Modal,
+  Notice,
+  Setting,
+  TFile,
+  TextComponent,
+} from "obsidian";
 import { createAgentTaskNote } from "../services/vault-scanner";
 import type {
   EffortLevel,
@@ -20,10 +28,13 @@ export class CreateTaskModal extends Modal {
   private summaryValue = "";
   private tagsValue = "";
   private openAfterCreate = true;
+  private isSubmitting = false;
 
+  private modalComponent: Component | null = null;
   private titleInputEl: HTMLInputElement | null = null;
   private modelTextComponent: TextComponent | null = null;
   private effortSelectEl: HTMLSelectElement | null = null;
+  private createBtnEl: HTMLButtonElement | null = null;
 
   constructor(
     app: App,
@@ -46,6 +57,15 @@ export class CreateTaskModal extends Modal {
     contentEl.empty();
     this.modalEl.addClass("vault-agent-hub-modal");
 
+    this.modalComponent = new Component();
+    this.modalComponent.load();
+
+    this.scope.register(["Mod"], "Enter", (evt) => {
+      evt.preventDefault();
+      void this.handleCreate();
+      return false;
+    });
+
     contentEl.createEl("h2", { text: "Create agent task" });
 
     new Setting(contentEl)
@@ -59,6 +79,16 @@ export class CreateTaskModal extends Modal {
           .onChange((value) => {
             this.titleValue = value;
           });
+        this.modalComponent?.registerDomEvent(
+          text.inputEl,
+          "keydown",
+          (evt: KeyboardEvent) => {
+            if (evt.key === "Enter" && !evt.isComposing) {
+              evt.preventDefault();
+              void this.handleCreate();
+            }
+          },
+        );
       });
 
     const folderOptions = this.buildFolderOptions();
@@ -181,7 +211,7 @@ export class CreateTaskModal extends Modal {
       text: "Cancel",
       attr: { type: "button" },
     });
-    cancelBtn.addEventListener("click", () => {
+    this.modalComponent.registerDomEvent(cancelBtn, "click", () => {
       this.close();
     });
 
@@ -190,7 +220,8 @@ export class CreateTaskModal extends Modal {
       text: "Create task",
       attr: { type: "button" },
     });
-    createBtn.addEventListener("click", () => {
+    this.createBtnEl = createBtn;
+    this.modalComponent.registerDomEvent(createBtn, "click", () => {
       void this.handleCreate();
     });
 
@@ -198,6 +229,10 @@ export class CreateTaskModal extends Modal {
   }
 
   onClose(): void {
+    if (this.modalComponent) {
+      this.modalComponent.unload();
+      this.modalComponent = null;
+    }
     this.contentEl.empty();
   }
 
@@ -212,6 +247,9 @@ export class CreateTaskModal extends Modal {
   }
 
   private async handleCreate(): Promise<void> {
+    if (this.isSubmitting) {
+      return;
+    }
     const trimmedTitle = this.titleValue.trim();
     if (!trimmedTitle) {
       new Notice("Enter a task title before creating.");
@@ -223,6 +261,11 @@ export class CreateTaskModal extends Modal {
       .split(/[\s,]+/)
       .map((tag) => tag.replace(/^#+/, "").trim())
       .filter((tag) => tag.length > 0);
+
+    this.isSubmitting = true;
+    if (this.createBtnEl) {
+      this.createBtnEl.disabled = true;
+    }
 
     try {
       const created = await createAgentTaskNote(this.app, {
@@ -240,6 +283,10 @@ export class CreateTaskModal extends Modal {
       this.close();
     } catch {
       new Notice("Unable to create task note.");
+      this.isSubmitting = false;
+      if (this.createBtnEl) {
+        this.createBtnEl.disabled = false;
+      }
     }
   }
 }

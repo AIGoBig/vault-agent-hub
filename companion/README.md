@@ -19,7 +19,9 @@ node companion/sync-orca-status.mjs \
 
 Optional flags:
 
-- `--bot <name>`: Filter `orca bot work list` and `orca bot item list` to a specific Orca bot.
+- `--bot <name>`: Filter `orca bot work list` and `orca bot item list` to a specific Orca bot. When omitted, the script discovers all local bots via `orca bot list --json` automatically.
+- `--include-completed`: Include historical completed worker entries in addition to active workers and open items.
+- `--include-remote`: Also query bots hosted on paired remote Orca servers.
 - `--dry-run`: Print the generated Schema v2 JSON to stdout without writing any file.
 - `--help`: Print usage details.
 

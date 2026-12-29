@@ -67,6 +67,7 @@ export interface AgentTaskItem {
   source: TaskSourceKind;
   line?: number;
   checked?: boolean;
+  checkboxText?: string;
   path: string;
   title: string;
   folder: string;

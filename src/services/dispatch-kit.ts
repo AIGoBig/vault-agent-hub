@@ -11,8 +11,13 @@ export interface DispatchOptions {
   effort: EffortLevel;
 }
 
+function stripNullChars(value: string): string {
+  return value.split("\0").join("");
+}
+
 export function shellSingleQuote(value: string): string {
-  return `'${value.replace(/'/g, "'\\''")}'`;
+  const safe = stripNullChars(value);
+  return `'${safe.replace(/'/g, "'\\''")}'`;
 }
 
 export function sanitizeSafeUrl(rawUrl: string): string {
@@ -73,20 +78,30 @@ export function buildDispatchCliCommand(
   modelOverride: string,
   effortOverride: EffortLevel,
 ): string {
-  const model = modelOverride.trim();
+  const model = stripNullChars(modelOverride)
+    .replace(/[\r\n]+/g, " ")
+    .trim();
   const effort = effortOverride;
   let command = profile.cliTemplate.trim() || `${profile.id} {{prompt}}`;
 
   if (!model) {
-    command = command.replace(/\s+(?:--model|-m)\s+\{\{model\}\}/g, "");
+    command = command.replace(/\s+(?:--model|-m)(?:\s+|=)\{\{model\}\}/g, "");
   }
 
-  const singleLinePrompt = prompt.replace(/\r?\n+/g, " ");
-  command = command
-    .replace(/\{\{harness\}\}/g, shellSingleQuote(profile.id))
-    .replace(/\{\{model\}\}/g, model ? shellSingleQuote(model) : "")
-    .replace(/\{\{effort\}\}/g, shellSingleQuote(effort))
-    .replace(/\{\{prompt\}\}/g, shellSingleQuote(singleLinePrompt));
+  // Collapse template spacing before substituting user-provided quoted strings.
+  command = command.replace(/\s{2,}/g, " ").trim();
 
-  return command.replace(/\s{2,}/g, " ").trim();
+  const singleLinePrompt = stripNullChars(prompt)
+    .replace(/\r?\n+/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+
+  // Always use function replacers so $, $&, $`, $' in user content stay literal.
+  command = command
+    .replace(/\{\{harness\}\}/g, () => shellSingleQuote(profile.id))
+    .replace(/\{\{model\}\}/g, () => (model ? shellSingleQuote(model) : ""))
+    .replace(/\{\{effort\}\}/g, () => shellSingleQuote(effort))
+    .replace(/\{\{prompt\}\}/g, () => shellSingleQuote(singleLinePrompt));
+
+  return command.trim();
 }

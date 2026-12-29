@@ -13,6 +13,7 @@ import {
   parseAliasList,
   parseFolderList,
   sanitizeHarnessId,
+  sanitizeRelativeFolder,
 } from "./defaults";
 import type VaultAgentHubPlugin from "../main";
 import type {
@@ -364,7 +365,7 @@ export class AgentHubSettingTab extends PluginSettingTab {
         .setPlaceholder("Agents/agent-status.json")
         .setValue(this.plugin.settings.statusJsonPath)
         .onChange(async (value) => {
-          this.plugin.settings.statusJsonPath = value.trim();
+          this.plugin.settings.statusJsonPath = sanitizeRelativeFolder(value);
           await this.plugin.saveSettings();
         }),
     );

@@ -75,12 +75,13 @@ export default class VaultAgentHubPlugin extends Plugin {
 
   async saveSettings(): Promise<void> {
     await this.saveData(this.settings);
-    await this.refreshOpenBoards(false);
+    this.scheduleOpenBoardsRefresh();
   }
 
   async updateTaskFolders(folders: string[]): Promise<void> {
     this.settings.taskFolders = [...folders];
-    await this.saveSettings();
+    await this.saveData(this.settings);
+    await this.refreshOpenBoards(false);
   }
 
   async setDefaultViewMode(mode: BoardViewMode): Promise<void> {
@@ -96,7 +97,7 @@ export default class VaultAgentHubPlugin extends Plugin {
       return;
     }
 
-    const leaf = this.app.workspace.getLeaf(false);
+    const leaf = this.app.workspace.getLeaf("tab");
     await leaf.setViewState({
       type: VIEW_TYPE_AGENT_HUB,
       active: true,
@@ -109,6 +110,15 @@ export default class VaultAgentHubPlugin extends Plugin {
     for (const leaf of leaves) {
       if (leaf.view instanceof AgentHubView) {
         await leaf.view.refresh(announce);
+      }
+    }
+  }
+
+  scheduleOpenBoardsRefresh(): void {
+    const leaves = this.app.workspace.getLeavesOfType(VIEW_TYPE_AGENT_HUB);
+    for (const leaf of leaves) {
+      if (leaf.view instanceof AgentHubView) {
+        leaf.view.requestDebouncedRefresh(250);
       }
     }
   }

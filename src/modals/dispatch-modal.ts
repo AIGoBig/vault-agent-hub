@@ -1,4 +1,11 @@
-import { App, Modal, Notice, Setting, TextComponent } from "obsidian";
+import {
+  App,
+  Component,
+  Modal,
+  Notice,
+  Setting,
+  TextComponent,
+} from "obsidian";
 import {
   buildDispatchCliCommand,
   buildDispatchPrompt,
@@ -18,6 +25,7 @@ export class DispatchTaskModal extends Modal {
   private modelValue: string;
   private effortValue: EffortLevel;
 
+  private modalComponent: Component | null = null;
   private modelTextComponent: TextComponent | null = null;
   private effortSelectEl: HTMLSelectElement | null = null;
   private promptPreviewEl: HTMLPreElement | null = null;
@@ -48,6 +56,18 @@ export class DispatchTaskModal extends Modal {
     const { contentEl } = this;
     contentEl.empty();
     this.modalEl.addClass("vault-agent-hub-modal");
+
+    this.modalComponent = new Component();
+    this.modalComponent.load();
+
+    this.scope.register(["Mod"], "Enter", (evt) => {
+      evt.preventDefault();
+      void this.copyText(
+        this.getCliCommand(),
+        "CLI command copied to clipboard.",
+      );
+      return false;
+    });
 
     contentEl.createEl("h2", { text: "Dispatch task" });
     contentEl.createEl("p", {
@@ -116,6 +136,10 @@ export class DispatchTaskModal extends Modal {
     });
     this.promptPreviewEl = promptSection.createEl("pre", {
       cls: "vault-agent-hub-modal__code",
+      attr: {
+        tabindex: "0",
+        "aria-label": "Generated task prompt preview",
+      },
     });
 
     const cliSection = contentEl.createDiv({
@@ -127,6 +151,10 @@ export class DispatchTaskModal extends Modal {
     });
     this.cliPreviewEl = cliSection.createEl("pre", {
       cls: "vault-agent-hub-modal__code",
+      attr: {
+        tabindex: "0",
+        "aria-label": "Generated CLI command preview",
+      },
     });
 
     this.refreshPreviews();
@@ -140,7 +168,7 @@ export class DispatchTaskModal extends Modal {
       text: "Close",
       attr: { type: "button" },
     });
-    closeBtn.addEventListener("click", () => {
+    this.modalComponent.registerDomEvent(closeBtn, "click", () => {
       this.close();
     });
 
@@ -149,7 +177,7 @@ export class DispatchTaskModal extends Modal {
       text: "Copy prompt",
       attr: { type: "button" },
     });
-    copyPromptBtn.addEventListener("click", () => {
+    this.modalComponent.registerDomEvent(copyPromptBtn, "click", () => {
       void this.copyText(this.getPrompt(), "Task prompt copied to clipboard.");
     });
 
@@ -158,7 +186,7 @@ export class DispatchTaskModal extends Modal {
       text: "Copy CLI command",
       attr: { type: "button" },
     });
-    copyCliBtn.addEventListener("click", () => {
+    this.modalComponent.registerDomEvent(copyCliBtn, "click", () => {
       void this.copyText(
         this.getCliCommand(),
         "CLI command copied to clipboard.",
@@ -169,6 +197,10 @@ export class DispatchTaskModal extends Modal {
   }
 
   onClose(): void {
+    if (this.modalComponent) {
+      this.modalComponent.unload();
+      this.modalComponent = null;
+    }
     this.contentEl.empty();
   }
 
@@ -200,7 +232,7 @@ export class DispatchTaskModal extends Modal {
 
   private async copyText(text: string, successNotice: string): Promise<void> {
     try {
-      await navigator.clipboard.writeText(text);
+      await activeWindow.navigator.clipboard.writeText(text);
       new Notice(successNotice);
     } catch {
       new Notice("Unable to copy to clipboard.");

@@ -8,6 +8,13 @@ import type {
 
 const CHECKBOX_LINE_RE = /^(\s*(?:[-*+]|\d+\.)\s+\[)([ xX])(\]\s+)(.+)$/;
 const INLINE_TAG_RE = /(?:^|\s)#([A-Za-z0-9_/-]+)/g;
+const MAX_LINE_DRIFT_RADIUS = 25;
+
+export interface CheckboxToggleResult {
+  content: string;
+  changed: boolean;
+  matchedLine: number | null;
+}
 
 function extractString(
   record: Record<string, unknown> | undefined,
@@ -23,6 +30,34 @@ function extractString(
     }
   }
   return "";
+}
+
+function normalizeCheckboxText(text: string): string {
+  return text.trim().replace(/\s+/g, " ");
+}
+
+function stripHarnessAndAgentTags(rawBody: string): string {
+  return rawBody
+    .replace(/(?:^|\s)#(?:harness|agent)\/[A-Za-z0-9_/-]+/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function matchesExpectedCheckboxBody(
+  actualRawBody: string,
+  expectedText: string,
+): boolean {
+  const normalizedExpected = normalizeCheckboxText(expectedText);
+  if (!normalizedExpected) {
+    return true;
+  }
+  if (normalizeCheckboxText(actualRawBody) === normalizedExpected) {
+    return true;
+  }
+  return (
+    normalizeCheckboxText(stripHarnessAndAgentTags(actualRawBody)) ===
+    normalizeCheckboxText(stripHarnessAndAgentTags(normalizedExpected))
+  );
 }
 
 export function parseCheckboxTaskLine(
@@ -65,10 +100,7 @@ export function parseCheckboxTaskLine(
     tagMatch = INLINE_TAG_RE.exec(rawBody);
   }
 
-  const cleanedTitle = rawBody
-    .replace(/(?:^|\s)#(?:harness|agent)\/[A-Za-z0-9_/-]+/gi, "")
-    .replace(/\s+/g, " ")
-    .trim();
+  const cleanedTitle = stripHarnessAndAgentTags(rawBody);
 
   const fallbackHarness = extractString(fileFrontmatter, ["harness"]);
   const fallbackAgent = extractString(fileFrontmatter, [
@@ -90,6 +122,7 @@ export function parseCheckboxTaskLine(
     source: "checkbox",
     line: lineIndex,
     checked,
+    checkboxText: rawBody,
     path: file.path,
     title: cleanedTitle || rawBody,
     folder: file.folder,
@@ -107,24 +140,93 @@ export function parseCheckboxTaskLine(
   };
 }
 
+function findMatchingCheckboxLine(
+  lines: readonly string[],
+  lineIndex: number,
+  expectedText?: string,
+): { index: number; match: RegExpExecArray } | null {
+  if (lineIndex >= 0 && lineIndex < lines.length) {
+    const exactMatch = CHECKBOX_LINE_RE.exec(lines[lineIndex]);
+    if (
+      exactMatch &&
+      (!expectedText ||
+        matchesExpectedCheckboxBody(exactMatch[4], expectedText))
+    ) {
+      return { index: lineIndex, match: exactMatch };
+    }
+  }
+
+  // Without expected text, never guess a different line.
+  if (!expectedText || !expectedText.trim()) {
+    return null;
+  }
+
+  // Safe bounded drift recovery: expand outward from expected line index.
+  const maxRadius = Math.min(MAX_LINE_DRIFT_RADIUS, lines.length);
+  for (let delta = 1; delta <= maxRadius; delta += 1) {
+    const above = lineIndex - delta;
+    const below = lineIndex + delta;
+    const candidates: Array<{ index: number; match: RegExpExecArray }> = [];
+
+    if (above >= 0 && above < lines.length) {
+      const m = CHECKBOX_LINE_RE.exec(lines[above]);
+      if (m && matchesExpectedCheckboxBody(m[4], expectedText)) {
+        candidates.push({ index: above, match: m });
+      }
+    }
+    if (below >= 0 && below < lines.length) {
+      const m = CHECKBOX_LINE_RE.exec(lines[below]);
+      if (m && matchesExpectedCheckboxBody(m[4], expectedText)) {
+        candidates.push({ index: below, match: m });
+      }
+    }
+
+    if (candidates.length === 1) {
+      return candidates[0];
+    }
+    if (candidates.length > 1) {
+      // Ambiguous equidistant match — refuse to guess.
+      return null;
+    }
+  }
+
+  return null;
+}
+
+export function toggleCheckboxLineSafe(
+  content: string,
+  lineIndex: number,
+  targetChecked: boolean,
+  expectedText?: string,
+): CheckboxToggleResult {
+  const usesCrlf = content.includes("\r\n");
+  const lines = usesCrlf ? content.split("\r\n") : content.split("\n");
+  const found = findMatchingCheckboxLine(lines, lineIndex, expectedText);
+
+  if (!found) {
+    return {
+      content,
+      changed: false,
+      matchedLine: null,
+    };
+  }
+
+  const nextMarker = targetChecked ? "x" : " ";
+  lines[found.index] =
+    `${found.match[1]}${nextMarker}${found.match[3]}${found.match[4]}`;
+  return {
+    content: lines.join(usesCrlf ? "\r\n" : "\n"),
+    changed: true,
+    matchedLine: found.index,
+  };
+}
+
 export function toggleCheckboxLineInContent(
   content: string,
   lineIndex: number,
   targetChecked: boolean,
+  expectedText?: string,
 ): string {
-  const usesCrlf = content.includes("\r\n");
-  const lines = usesCrlf ? content.split("\r\n") : content.split("\n");
-  if (lineIndex < 0 || lineIndex >= lines.length) {
-    return content;
-  }
-
-  const currentLine = lines[lineIndex];
-  const match = CHECKBOX_LINE_RE.exec(currentLine);
-  if (!match) {
-    return content;
-  }
-
-  const nextMarker = targetChecked ? "x" : " ";
-  lines[lineIndex] = `${match[1]}${nextMarker}${match[3]}${match[4]}`;
-  return lines.join(usesCrlf ? "\r\n" : "\n");
+  return toggleCheckboxLineSafe(content, lineIndex, targetChecked, expectedText)
+    .content;
 }
