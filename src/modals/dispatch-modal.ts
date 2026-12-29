@@ -5,11 +5,13 @@ import {
   Notice,
   Setting,
   TextComponent,
+  setIcon,
 } from "obsidian";
 import {
   buildDispatchCliCommand,
   buildDispatchPrompt,
 } from "../services/dispatch-kit";
+import { getEffortLabel } from "../services/harness-registry";
 import { cloneDefaultHarnesses } from "../settings/defaults";
 import type {
   AgentTaskItem,
@@ -28,6 +30,7 @@ export class DispatchTaskModal extends Modal {
   private modalComponent: Component | null = null;
   private modelTextComponent: TextComponent | null = null;
   private effortSelectEl: HTMLSelectElement | null = null;
+  private summaryBarEl: HTMLElement | null = null;
   private promptPreviewEl: HTMLPreElement | null = null;
   private cliPreviewEl: HTMLPreElement | null = null;
 
@@ -69,10 +72,28 @@ export class DispatchTaskModal extends Modal {
       return false;
     });
 
-    contentEl.createEl("h2", { text: "Dispatch task" });
-    contentEl.createEl("p", {
+    const modalHeader = contentEl.createDiv({
+      cls: "vault-agent-hub-modal__header",
+    });
+    const headerIcon = modalHeader.createDiv({
+      cls: "vault-agent-hub-modal__header-icon",
+      attr: { "aria-hidden": "true" },
+    });
+    setIcon(headerIcon, "send");
+    const headerCopy = modalHeader.createDiv({
+      cls: "vault-agent-hub-modal__header-copy",
+    });
+    headerCopy.createEl("h2", {
+      cls: "vault-agent-hub-modal__title",
+      text: "Dispatch task",
+    });
+    headerCopy.createEl("p", {
       cls: "vault-agent-hub-modal__desc",
-      text: `${this.task.title} (${this.task.path})`,
+      text: `${this.task.title} · ${this.task.path}`,
+    });
+
+    this.summaryBarEl = contentEl.createDiv({
+      cls: "vault-agent-hub-modal__summary-bar",
     });
 
     new Setting(contentEl)
@@ -130,7 +151,15 @@ export class DispatchTaskModal extends Modal {
     const promptSection = contentEl.createDiv({
       cls: "vault-agent-hub-modal__preview-block",
     });
-    promptSection.createEl("h3", {
+    const promptHead = promptSection.createDiv({
+      cls: "vault-agent-hub-modal__preview-head",
+    });
+    const promptIcon = promptHead.createSpan({
+      cls: "vault-agent-hub-modal__preview-icon",
+      attr: { "aria-hidden": "true" },
+    });
+    setIcon(promptIcon, "file-text");
+    promptHead.createEl("h3", {
       cls: "vault-agent-hub-modal__preview-title",
       text: "Prompt preview",
     });
@@ -145,7 +174,15 @@ export class DispatchTaskModal extends Modal {
     const cliSection = contentEl.createDiv({
       cls: "vault-agent-hub-modal__preview-block",
     });
-    cliSection.createEl("h3", {
+    const cliHead = cliSection.createDiv({
+      cls: "vault-agent-hub-modal__preview-head",
+    });
+    const cliIcon = cliHead.createSpan({
+      cls: "vault-agent-hub-modal__preview-icon",
+      attr: { "aria-hidden": "true" },
+    });
+    setIcon(cliIcon, "square-terminal");
+    cliHead.createEl("h3", {
       cls: "vault-agent-hub-modal__preview-title",
       text: "CLI command preview",
     });
@@ -174,18 +211,28 @@ export class DispatchTaskModal extends Modal {
 
     const copyPromptBtn = actions.createEl("button", {
       cls: "vault-agent-hub__button",
-      text: "Copy prompt",
       attr: { type: "button" },
     });
+    const copyPromptIcon = copyPromptBtn.createSpan({
+      cls: "vault-agent-hub__button-icon",
+      attr: { "aria-hidden": "true" },
+    });
+    setIcon(copyPromptIcon, "copy");
+    copyPromptBtn.createSpan({ text: "Copy prompt" });
     this.modalComponent.registerDomEvent(copyPromptBtn, "click", () => {
       void this.copyText(this.getPrompt(), "Task prompt copied to clipboard.");
     });
 
     const copyCliBtn = actions.createEl("button", {
       cls: "vault-agent-hub__button is-primary",
-      text: "Copy CLI command",
       attr: { type: "button" },
     });
+    const copyCliIcon = copyCliBtn.createSpan({
+      cls: "vault-agent-hub__button-icon",
+      attr: { "aria-hidden": "true" },
+    });
+    setIcon(copyCliIcon, "square-terminal");
+    copyCliBtn.createSpan({ text: "Copy CLI command" });
     this.modalComponent.registerDomEvent(copyCliBtn, "click", () => {
       void this.copyText(
         this.getCliCommand(),
@@ -222,6 +269,26 @@ export class DispatchTaskModal extends Modal {
   }
 
   private refreshPreviews(): void {
+    if (this.summaryBarEl) {
+      this.summaryBarEl.empty();
+      const harnessBadge = this.summaryBarEl.createSpan({
+        cls: "vault-agent-hub-modal__pill is-accent",
+        text: this.selectedHarness.name,
+      });
+      harnessBadge.setAttr("aria-label", `Harness ${this.selectedHarness.name}`);
+      const effectiveModel =
+        this.modelValue.trim() || this.selectedHarness.defaultModel;
+      if (effectiveModel) {
+        this.summaryBarEl.createSpan({
+          cls: "vault-agent-hub-modal__pill",
+          text: effectiveModel,
+        });
+      }
+      this.summaryBarEl.createSpan({
+        cls: "vault-agent-hub-modal__pill",
+        text: `Effort: ${getEffortLabel(this.effortValue)}`,
+      });
+    }
     if (this.promptPreviewEl) {
       this.promptPreviewEl.setText(this.getPrompt());
     }

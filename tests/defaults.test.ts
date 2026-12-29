@@ -59,7 +59,7 @@ void describe("settings defaults and normalization", async () => {
           id: "codex",
           name: "Codex",
           enabled: true,
-          defaultModel: "gpt-6.2-sol",
+          defaultModel: "gpt-5.3-codex",
           defaultEffort: "high",
           cliTemplate: "codex exec --model {{model}} {{prompt}}",
         },
@@ -72,7 +72,7 @@ void describe("settings defaults and normalization", async () => {
     });
 
     assert.equal(normalized.harnesses.length, 2);
-    assert.equal(normalized.harnesses[0]?.defaultModel, "gpt-6.2-sol");
+    assert.equal(normalized.harnesses[0]?.defaultModel, "gpt-5.3-codex");
     assert.equal(normalized.harnesses[1]?.id, "my-custom-runner");
     assert.equal(normalized.harnesses[1]?.defaultEffort, "medium");
     assert.equal(

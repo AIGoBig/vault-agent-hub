@@ -6,6 +6,7 @@ import {
   Setting,
   TFolder,
   normalizePath,
+  setIcon,
 } from "obsidian";
 import {
   DEFAULT_EXCLUDED_FOLDER_PATTERNS,
@@ -77,8 +78,22 @@ export class AutoDetectFoldersModal extends Modal {
     this.modalComponent = new Component();
     this.modalComponent.load();
 
-    contentEl.createEl("h2", { text: "Auto-detect workspace folders" });
-    contentEl.createEl("p", {
+    const modalHeader = contentEl.createDiv({
+      cls: "vault-agent-hub-modal__header",
+    });
+    const headerIcon = modalHeader.createDiv({
+      cls: "vault-agent-hub-modal__header-icon",
+      attr: { "aria-hidden": "true" },
+    });
+    setIcon(headerIcon, "folder-search");
+    const headerCopy = modalHeader.createDiv({
+      cls: "vault-agent-hub-modal__header-copy",
+    });
+    headerCopy.createEl("h2", {
+      cls: "vault-agent-hub-modal__title",
+      text: "Auto-detect workspace folders",
+    });
+    headerCopy.createEl("p", {
       cls: "vault-agent-hub-modal__desc",
       text: "Detects task folders (agent metadata, status notes, checkboxes) and optional output folders (recently updated deliverables). Daily, archive, and chat folders are grouped separately and left unchecked.",
     });

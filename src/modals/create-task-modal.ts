@@ -6,6 +6,7 @@ import {
   Setting,
   TFile,
   TextComponent,
+  setIcon,
 } from "obsidian";
 import { createAgentTaskNote } from "../services/vault-scanner";
 import type {
@@ -66,7 +67,25 @@ export class CreateTaskModal extends Modal {
       return false;
     });
 
-    contentEl.createEl("h2", { text: "Create agent task" });
+    const modalHeader = contentEl.createDiv({
+      cls: "vault-agent-hub-modal__header",
+    });
+    const headerIcon = modalHeader.createDiv({
+      cls: "vault-agent-hub-modal__header-icon",
+      attr: { "aria-hidden": "true" },
+    });
+    setIcon(headerIcon, "file-plus-2");
+    const headerCopy = modalHeader.createDiv({
+      cls: "vault-agent-hub-modal__header-copy",
+    });
+    headerCopy.createEl("h2", {
+      cls: "vault-agent-hub-modal__title",
+      text: "Create agent task",
+    });
+    headerCopy.createEl("p", {
+      cls: "vault-agent-hub-modal__desc",
+      text: "Create a standard Markdown task note with YAML frontmatter in your vault.",
+    });
 
     new Setting(contentEl)
       .setName("Title")

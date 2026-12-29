@@ -2,19 +2,48 @@
 
 **English** | [简体中文](./README_CN.md)
 
-Track AI agent tasks, runs, and recent outputs across your vault in one unified board.
+![Version](https://img.shields.io/badge/version-0.2.0-705dcf?style=flat-square)
+![Obsidian](https://img.shields.io/badge/Obsidian-1.8.0%2B-7c3aed?style=flat-square)
+![Zero Dependencies](https://img.shields.io/badge/dependencies-zero%20plugins-16a34a?style=flat-square)
+![Cross-Platform](https://img.shields.io/badge/platform-desktop%20%26%20mobile-2563eb?style=flat-square)
+![License](https://img.shields.io/badge/license-MIT-64748b?style=flat-square)
 
-Vault Agent Hub is a lightweight, local-first, cross-platform (`isDesktopOnly: false`) plugin designed for people who collaborate with multiple AI coding or research harnesses (such as Orca, Codex, Antigravity, Cursor, Claude Code, Grok CLI, OpenCode, DeepSeek Harness, OpenClaw, or custom runners) inside their Markdown vault.
+Track AI agent tasks, live multi-harness runs, and recent outputs across your Obsidian vault in one unified, local-first board.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/hero-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/hero-light.png" />
+    <img alt="Vault Agent Hub — Multi-harness Kanban board, live runtime strip, and KPI dashboard in Obsidian" src="./docs/assets/hero-dark.png" width="100%" />
+  </picture>
+</p>
+
+Vault Agent Hub is a lightweight, local-first, cross-platform (`isDesktopOnly: false`) plugin designed for people who collaborate with multiple AI coding or research harnesses (such as **Orca**, **Codex**, **Antigravity**, **Cursor**, **Claude Code**, **Grok CLI**, **OpenCode**, **DeepSeek Harness**, **OpenClaw**, or custom runners) inside their Markdown vault.
+
+## Highlights & compatibility
+
+- **Zero third-party plugin dependencies**: Built 100% on native Obsidian APIs (`Vault`, `MetadataCache`, `FileManager.processFrontMatter`, `ItemView`) with zero Node.js runtime imports and full desktop + mobile support. **No TaskNotes, Dataview, or Tasks plugin required** — install and run standalone out of the box.
+- **Native standard Markdown / Frontmatter compatibility**: Works seamlessly alongside **TaskNotes**, **Obsidian Tasks**, **Dataview**, or plain hand-written Markdown notes. Your tasks stay ordinary YAML frontmatter and `- [ ]` checkboxes with zero vendor lock-in.
+- **Adaptive Light & Dark Obsidian themes**: Styled 100% with Obsidian CSS variables and `color-mix()` (zero `!important`, zero hardcoded colors), automatically matching default and community themes.
+
+## One-click Dispatch Kit
+
+Select any task card to open the **Dispatch** modal, confirm or override the target **Harness**, **Model**, and **Effort**, and copy either a structured **Prompt** or a shell-escaped **CLI command** in one click.
+
+<p align="center">
+  <img alt="Vault Agent Hub — Dispatch Kit modal with live Harness, Model, Effort selection and Prompt/CLI preview" src="./docs/assets/dispatch-kit.png" width="90%" />
+</p>
 
 ## What's new in v0.2.0
 
-- **Multi-Harness Registry & Harness Fleet**: Ships with 9 built-in harness profiles (`orca`, `codex`, `antigravity`, `cursor`, `claude-code`, `grok`, `opencode`, `dsh`, `openclaw`) with configurable enablement, default `model`, `effort` (`low`/`medium`/`high`), `cliTemplate`, plus custom harness creation. Click any harness badge in the top **Harness fleet** bar to filter tasks and outputs.
-- **Auto-Detect 2.0 (Task + Output Folders)**: One-click **Auto-detect** scans your vault's metadata cache (zero disk reads) to detect both **Task folders** (ranked by agent metadata, status frontmatter, and checkboxes with sample previews) and optional **Output folders** (recently updated deliverable folders from the last 30 days), while automatically demoting daily, archive, backup, snapshot, template, and chat folders into collapsed low-confidence groups.
-- **Smart Noise Filtering & Agent-Only Scope**: Built-in `Ignore daily and archive notes` skips date-named notes (`YYYY-MM-DD`) and configurable `Excluded folder patterns` plus `Excluded tags`. Switch between **Agent / AI only** and **All tasks** directly in the board header, and keep checklist aggregation focused with `Checkbox task filter` (`Agent and AI checkboxes only` by default). Legacy filtered or missing folders in the board's **Folders** bar collapse into a single one-click **Clean** pill.
-- **Container-Responsive Kanban + Smart Empty-Column Collapse**: Built on CSS Container Queries (`@container`) so split panes in Obsidian automatically adapt without squeezing columns or truncating labels. In **Board** mode, 0-task columns (such as `Needs review` or `Blocked`) collapse by default into a compact top capsule bar with a **Show empty / Hide empty** toggle. Per-column pagination keeps large vaults fast, and each card features a clean single-row footer for direct `FileManager.processFrontMatter()` status updates, one-click `→` advancement, and **Dispatch**.
+- **Multi-Harness Registry & Harness Fleet**: Ships with 9 built-in harness profiles (`orca`, `codex`, `antigravity`, `cursor`, `claude-code`, `grok`, `opencode`, `dsh`, `openclaw`) with distinct Lucide icons, configurable enablement, default `model`, `effort` (`low`/`medium`/`high`), `cliTemplate`, plus custom harness creation. Click any harness capsule in the top **Harness fleet** bar to cross-filter live runtime, KPIs, tasks, and outputs.
+- **Live Runtime Telemetry Strip**: Displays real-time agent runs from optional Schema v2 `agent-status.json` with soft glowing status indicators, harness + model metadata chains, relative timestamps, and freshness pills.
+- **Bento KPI Cards & Status Distribution Bar**: Five tabular-numeral KPI cards paired with a proportional multi-segment status distribution bar and completion percentage badge.
+- **Auto-Detect 2.0 (Task + Output Folders)**: One-click **Auto-detect** scans your vault's `MetadataCache` (zero disk reads) to rank **Task folders** and optional **Output folders** (recently updated deliverables from the last 30 days), while automatically demoting daily, archive, backup, snapshot, template, and chat folders into collapsed low-confidence groups.
+- **Smart Noise Filtering & Agent-Only Scope**: Built-in `Ignore daily and archive notes` skips date-named notes (`YYYY-MM-DD`) and configurable `Excluded folder patterns` plus `Excluded tags`. Switch between **Agent / AI only** and **All tasks** directly in the board header, and clean filtered/missing legacy folders in one click from the **Folders** bar.
+- **Container-Responsive Kanban + Smart Empty-Column Collapse**: Built on CSS Container Queries (`@container`) so split panes adapt gracefully. In **Board** mode, 0-task columns collapse into a compact top capsule bar with a **Show empty / Hide empty** toggle. Per-column pagination keeps large vaults snappy, and every card features semantic lane icons, inset accent indicators, direct status updates, one-click `→` advancement, and **Dispatch**.
 - **Optional Markdown Checkbox Tasks**: Toggle `Include checkbox tasks` (enabled by default) to aggregate `- [ ]` / `- [x]` checklist lines inside configured task folders, detect `#harness/<id>`, `#agent/<name>`, or agent section headings, and toggle checkboxes atomically via `Vault.process()`.
-- **One-click Dispatch Kit**: Every task card includes a **Dispatch** modal to confirm or override Harness, Model, and Effort, then copy either a structured **Prompt** or a shell-escaped **CLI command** directly to your clipboard.
-- **Schema v2 `agent-status.json` & Optional Orca Companion Script**: Supports `harness`, `model`, `effort`, and safe `sessionUrl` links alongside full backward compatibility with v0.1.0 `agent:` frontmatter and Schema v1 JSON. Includes an optional standalone Node.js script ([`companion/sync-orca-status.mjs`](./companion/README.md)) to sync local `orca bot` status without adding any Node dependency to the plugin bundle.
+- **Schema v2 `agent-status.json` & Optional Orca Companion Script**: Supports `harness`, `model`, `effort`, and safe `sessionUrl` links alongside full backward compatibility with v0.1.0 `agent:` frontmatter and Schema v1 JSON. Includes an optional standalone Node.js script ([`companion/sync-orca-status.mjs`](./companion/README.md)) with smart deduplication, `--watch` polling, and change-detected writes without adding any Node dependency to the plugin bundle.
 
 ## Architecture
 
@@ -26,9 +55,10 @@ flowchart LR
   D["Optional companion script<br/>(companion/sync-orca-status.mjs)"] -.-> C
   S --> V["Agent Hub Board (ItemView)"]
   V --> F["Harness Fleet Filter Bar"]
-  V --> K["KPI Summary Strip"]
+  V --> R["Live Runtime Telemetry Strip"]
+  V --> K["Bento KPIs + Distribution Bar"]
   V --> T["Kanban / List Task Cards<br/>(+ Status Update + Dispatch Kit)"]
-  V --> O["Recent Outputs Feed"]
+  V --> O["Recent Outputs Card Grid"]
 ```
 
 ## Quick start
@@ -41,7 +71,7 @@ flowchart LR
 
 ## Frontmatter schema (v0.2.0, backward compatible with v0.1.0)
 
-Any Markdown note inside your configured **Task folders** (defaults: `Agents/Tasks`, `Tasks`) is indexed automatically. Legacy `agent:` values are automatically matched to a configured harness by alias while preserving custom names.
+Any Markdown note inside your configured **Task folders** (defaults: `Agents/Tasks`, `Tasks`) is indexed automatically. Legacy `agent:` values and exact harness tags (such as `#codex` or `#harness/claude-code`) are matched automatically without requiring any third-party plugin.
 
 ```yaml
 ---
@@ -63,7 +93,7 @@ tags:
 | --- | --- | --- |
 | `title` | `title`, `name` | File basename |
 | `status` | `status`, `state` | `todo` |
-| `harness` | `harness`, or alias-matched `agent` / `owner` / `assignee` / `runner` | Unassigned |
+| `harness` | `harness`, alias-matched `agent` / `owner` / `assignee` / `runner`, or exact `#harness` tag | Unassigned |
 | `model` | `model` | Hidden |
 | `effort` | `effort` (`low`, `medium`, `high`) | Hidden |
 | `priority` | `priority` (`high`/`p0`/`p1`/`urgent`, `medium`/`normal`/`p2`, `low`/`p3`) | Hidden |
@@ -82,7 +112,7 @@ Inside configured task folders, checklist items are also indexed when **Include 
 
 ## Optional `agent-status.json` protocol (Schema v2)
 
-Let any external tool or script write a small read-only JSON file at your configured **Status file path** (default: `Agents/agent-status.json`). Schema v1 files continue to work unchanged; if the file does not exist, the status strip stays hidden with zero errors.
+Let any external tool or script write a small read-only JSON file at your configured **Status file path** (default: `Agents/agent-status.json`). Schema v1 files continue to work unchanged; if the file does not exist, the live runtime strip stays hidden with zero errors.
 
 ```json
 {
@@ -90,17 +120,17 @@ Let any external tool or script write a small read-only JSON file at your config
   "updatedAt": "2026-04-01T12:00:00Z",
   "agents": [
     {
-      "name": "Research Worker",
+      "name": "Paper-Synthesizer",
       "harness": "claude-code",
       "model": "claude-sonnet-4",
       "effort": "high",
       "state": "running",
-      "task": "Audit weekly research digest",
+      "task": "Synthesizing 14 arXiv agent-memory papers into structured literature notes",
       "updatedAt": "2026-04-01T11:58:00Z",
       "sessionUrl": "https://github.com/example/repo/pull/42"
     },
     {
-      "name": "Release Builder",
+      "name": "Release-Auditor",
       "harness": "codex",
       "model": "gpt-5.3-codex",
       "effort": "high",
@@ -119,7 +149,7 @@ Supported `state` values: `running` (`active`, `working`, `busy`, `in-progress`)
 If you run Orca locally, see [`companion/README.md`](./companion/README.md) to periodically sync `orca bot work list` and `orca bot item list` into `Agents/agent-status.json`:
 
 ```bash
-node companion/sync-orca-status.mjs --vault "/path/to/your/vault" --output "Agents/agent-status.json"
+node companion/sync-orca-status.mjs --vault "/path/to/your/vault" --output "Agents/agent-status.json" --watch 30
 ```
 
 ## Installation
