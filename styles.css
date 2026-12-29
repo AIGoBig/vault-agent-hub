@@ -10,14 +10,18 @@
   --vah-surface: var(--background-secondary);
   --vah-card: var(--background-primary);
   --vah-border: var(--background-modifier-border);
+  --vah-hairline: color-mix(in srgb, var(--background-modifier-border) 62%, transparent);
   --vah-border-hover: var(--background-modifier-border-hover);
   --vah-accent: var(--interactive-accent);
   --vah-accent-hover: var(--interactive-accent-hover);
-  --vah-accent-soft: color-mix(in srgb, var(--interactive-accent) 14%, transparent);
+  --vah-accent-soft: color-mix(in srgb, var(--interactive-accent) 13%, transparent);
   --vah-success-soft: color-mix(in srgb, var(--text-success) 14%, transparent);
-  --vah-warning-soft: color-mix(in srgb, var(--text-warning) 16%, transparent);
+  --vah-warning-soft: color-mix(in srgb, var(--text-warning) 15%, transparent);
   --vah-error-soft: color-mix(in srgb, var(--text-error) 14%, transparent);
+  --vah-card-shadow: var(--shadow-s);
+  --vah-card-shadow-hover: var(--shadow-l, var(--shadow-s));
   --vah-harness-accent: var(--interactive-accent);
+  --vah-card-accent: color-mix(in srgb, var(--background-modifier-border-hover) 68%, transparent);
 }
 
 .vault-agent-hub {
@@ -29,7 +33,7 @@
   margin: 0 auto;
   max-width: 1640px;
   min-height: 100%;
-  padding: var(--size-4-4) var(--size-4-4) var(--size-4-8);
+  padding: var(--size-4-5) var(--size-4-5) var(--size-4-8);
   width: 100%;
 }
 
@@ -90,15 +94,28 @@
   width: 1px;
 }
 
+/* Subtle pulse indicator for running live agents */
+@keyframes vah-pulse-dot {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--text-success) 55%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--text-success) 0%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--text-success) 0%, transparent);
+  }
+}
+
 /* Header */
 .vault-agent-hub__header {
   align-items: center;
-  border-bottom: var(--border-width, 1px) solid var(--vah-border);
+  border-bottom: var(--border-width, 1px) solid var(--vah-hairline);
   display: flex;
   flex-wrap: wrap;
   gap: var(--size-4-3);
   justify-content: space-between;
-  margin-bottom: var(--size-4-3);
+  margin-bottom: var(--size-4-4);
   padding-bottom: var(--size-4-3);
 }
 
@@ -112,13 +129,14 @@
   font-size: var(--font-ui-smaller);
   font-weight: var(--font-semibold, 600);
   letter-spacing: 0.05em;
-  margin: 0 0 2px;
+  margin: 0 0 3px;
 }
 
 .vault-agent-hub__title {
   color: var(--text-normal);
-  font-size: var(--font-ui-large);
+  font-size: calc(var(--font-ui-large) * 1.12);
   font-weight: var(--font-bold, 700);
+  letter-spacing: -0.015em;
   line-height: 1.2;
   margin: 0;
 }
@@ -133,9 +151,10 @@
 /* Interactive buttons */
 .vault-agent-hub__button {
   align-items: center;
-  background-color: var(--interactive-normal);
-  border: var(--border-width, 1px) solid var(--vah-border);
+  background-color: var(--vah-card);
+  border: var(--border-width, 1px) solid var(--vah-hairline);
   border-radius: var(--radius-s);
+  box-shadow: var(--vah-card-shadow);
   color: var(--text-normal);
   cursor: pointer;
   display: inline-flex;
@@ -143,13 +162,14 @@
   font-weight: var(--font-medium, 500);
   gap: var(--size-4-1);
   justify-content: center;
-  min-height: 34px;
-  min-width: 34px;
+  min-height: 32px;
+  min-width: 32px;
   padding: var(--size-4-1) var(--size-4-3);
-  transition: background-color 0.14s ease, border-color 0.14s ease;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
 .vault-agent-hub__button--compact {
+  box-shadow: none;
   font-size: var(--font-ui-smaller);
   min-height: 28px;
   min-width: 28px;
@@ -157,7 +177,7 @@
 }
 
 .vault-agent-hub__button:hover {
-  background-color: var(--interactive-hover);
+  background-color: var(--background-modifier-hover);
   border-color: var(--vah-border-hover);
 }
 
@@ -179,13 +199,20 @@
 
 .vault-agent-hub__button-icon,
 .vault-agent-hub__harness-icon,
-.vault-agent-hub__folder-chip-icon {
+.vault-agent-hub__folder-chip-icon,
+.vault-agent-hub__section-icon {
   align-items: center;
   display: inline-flex;
   flex-shrink: 0;
 }
 
 .vault-agent-hub__button-icon svg {
+  height: 14px;
+  width: 14px;
+}
+
+.vault-agent-hub__section-icon svg {
+  color: var(--text-accent);
   height: 14px;
   width: 14px;
 }
@@ -233,13 +260,9 @@
   outline: none;
 }
 
-/* Harness fleet strip */
+/* Harness fleet strip — clean borderless section with elevated pills */
 .vault-agent-hub__fleet {
-  background-color: var(--vah-surface);
-  border: var(--border-width, 1px) solid var(--vah-border);
-  border-radius: var(--radius-m);
-  margin-bottom: var(--size-4-3);
-  padding: var(--size-4-2) var(--size-4-3);
+  margin-bottom: var(--size-4-4);
 }
 
 .vault-agent-hub__fleet.is-collapsed .vault-agent-hub__fleet-head {
@@ -264,9 +287,10 @@
 .vault-agent-hub__fleet-pill {
   align-items: center;
   background-color: var(--vah-card);
-  border: var(--border-width, 1px) solid var(--vah-border);
+  border: var(--border-width, 1px) solid var(--vah-hairline);
   border-left: 3px solid var(--vah-harness-accent);
-  border-radius: var(--radius-s);
+  border-radius: var(--radius-m);
+  box-shadow: var(--vah-card-shadow);
   color: var(--text-normal);
   cursor: pointer;
   display: inline-flex;
@@ -275,12 +299,13 @@
   gap: var(--size-4-2);
   min-height: 32px;
   min-width: 32px;
-  padding: 4px var(--size-4-2);
-  transition: background-color 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
+  padding: 5px 10px;
+  transition: background-color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease, opacity 0.14s ease;
 }
 
 .vault-agent-hub__fleet-pill.is-quiet {
-  opacity: 0.72;
+  box-shadow: none;
+  opacity: 0.68;
 }
 
 .vault-agent-hub__fleet-pill:hover {
@@ -290,8 +315,9 @@
 }
 
 .vault-agent-hub__fleet-pill.is-selected {
-  background-color: color-mix(in srgb, var(--vah-harness-accent) 14%, transparent);
+  background-color: color-mix(in srgb, var(--vah-harness-accent) 14%, var(--vah-card));
   border-color: var(--vah-harness-accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--vah-harness-accent) 35%, transparent);
   opacity: 1;
 }
 
@@ -304,14 +330,15 @@
   color: var(--text-muted);
   font-family: var(--font-monospace-theme, var(--font-monospace));
   font-size: var(--font-ui-smaller);
+  font-variant-numeric: tabular-nums;
 }
 
 .vault-agent-hub__fleet-pill.is-state-running .vault-agent-hub__agent-dot {
-  background-color: var(--vah-accent);
+  background-color: var(--text-success);
 }
 
 .vault-agent-hub__fleet-pill.is-state-idle .vault-agent-hub__agent-dot {
-  background-color: var(--text-success);
+  background-color: var(--text-muted);
 }
 
 .vault-agent-hub__fleet-pill.is-state-blocked .vault-agent-hub__agent-dot {
@@ -322,27 +349,31 @@
   background-color: var(--text-error);
 }
 
-/* External agent runtime status strip */
-.vault-agent-hub__status-strip {
-  background-color: var(--vah-surface);
-  border: var(--border-width, 1px) solid var(--vah-border);
-  border-left: 3px solid var(--vah-accent);
+/* Live runtime status strip */
+.vault-agent-hub__runtime {
+  margin-bottom: var(--size-4-4);
+}
+
+.vault-agent-hub__runtime.is-error {
+  background-color: var(--vah-warning-soft);
+  border: var(--border-width, 1px) solid color-mix(in srgb, var(--text-warning) 35%, transparent);
   border-radius: var(--radius-m);
-  margin-bottom: var(--size-4-3);
-  padding: var(--size-4-2) var(--size-4-3);
+  padding: var(--size-4-3);
 }
 
-.vault-agent-hub__status-strip.is-error {
-  border-left-color: var(--text-warning);
-}
-
-.vault-agent-hub__status-strip-head {
+.vault-agent-hub__runtime-head {
   align-items: center;
   display: flex;
   flex-wrap: wrap;
   gap: var(--size-4-2);
   justify-content: space-between;
   margin-bottom: var(--size-4-2);
+}
+
+.vault-agent-hub__runtime-head-right {
+  align-items: center;
+  display: inline-flex;
+  gap: var(--size-4-2);
 }
 
 .vault-agent-hub__status-strip-title {
@@ -356,27 +387,102 @@
   color: var(--text-muted);
   font-family: var(--font-monospace-theme, var(--font-monospace));
   font-size: var(--font-ui-smaller);
+  font-variant-numeric: tabular-nums;
 }
 
-.vault-agent-hub__agent-badges {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--size-4-2);
-  max-height: 200px;
-  overflow-y: auto;
+.vault-agent-hub__freshness-pill {
+  background-color: var(--vah-surface);
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-family: var(--font-monospace-theme, var(--font-monospace));
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  padding: 2px 9px;
 }
 
-.vault-agent-hub__agent-badge {
-  align-items: center;
+.vault-agent-hub__runtime-grid {
+  display: grid;
+  gap: var(--size-4-3);
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+}
+
+.vault-agent-hub__runtime-card {
   background-color: var(--vah-card);
-  border: var(--border-width, 1px) solid var(--vah-border);
+  border: var(--border-width, 1px) solid var(--vah-hairline);
   border-left: 3px solid var(--vah-harness-accent);
-  border-radius: var(--radius-s);
-  display: inline-flex;
-  flex-wrap: wrap;
+  border-radius: var(--radius-m);
+  box-shadow: var(--vah-card-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 11px 13px;
+  transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+}
+
+.vault-agent-hub__runtime-card:hover {
+  border-color: var(--vah-border-hover);
+  box-shadow: var(--vah-card-shadow-hover);
+  transform: translateY(-1px);
+}
+
+.vault-agent-hub__runtime-card.is-running {
+  border-color: color-mix(in srgb, var(--text-success) 34%, var(--vah-hairline));
+}
+
+.vault-agent-hub__runtime-card.is-error {
+  border-color: color-mix(in srgb, var(--text-error) 34%, var(--vah-hairline));
+}
+
+.vault-agent-hub__runtime-card-top {
+  align-items: center;
+  display: flex;
   gap: var(--size-4-2);
-  max-width: 100%;
-  padding: var(--size-4-1) var(--size-4-3);
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.vault-agent-hub__runtime-name {
+  color: var(--text-normal);
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-semibold, 600);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vault-agent-hub__runtime-state {
+  align-items: center;
+  border-radius: 999px;
+  display: inline-flex;
+  flex-shrink: 0;
+  font-family: var(--font-monospace-theme, var(--font-monospace));
+  font-size: 11px;
+  font-weight: var(--font-semibold, 600);
+  gap: 5px;
+  padding: 2px 8px;
+}
+
+.vault-agent-hub__runtime-state.is-running {
+  background-color: var(--vah-success-soft);
+  color: var(--text-success);
+}
+
+.vault-agent-hub__runtime-state.is-blocked {
+  background-color: var(--vah-warning-soft);
+  color: var(--text-warning);
+}
+
+.vault-agent-hub__runtime-state.is-error {
+  background-color: var(--vah-error-soft);
+  color: var(--text-error);
+}
+
+.vault-agent-hub__runtime-state.is-idle,
+.vault-agent-hub__runtime-state.is-unknown {
+  background-color: var(--background-modifier-hover);
+  color: var(--text-muted);
 }
 
 .vault-agent-hub__agent-dot {
@@ -387,68 +493,80 @@
   width: 7px;
 }
 
-.vault-agent-hub__agent-badge.is-running .vault-agent-hub__agent-dot {
-  background-color: var(--vah-accent);
-}
-
-.vault-agent-hub__agent-badge.is-idle .vault-agent-hub__agent-dot {
+.vault-agent-hub__runtime-state.is-running .vault-agent-hub__agent-dot {
   background-color: var(--text-success);
 }
 
-.vault-agent-hub__agent-badge.is-blocked .vault-agent-hub__agent-dot {
+.vault-agent-hub__agent-dot.is-pulse {
+  animation: vah-pulse-dot 2.2s ease-out infinite;
+}
+
+.vault-agent-hub__runtime-state.is-blocked .vault-agent-hub__agent-dot {
   background-color: var(--text-warning);
 }
 
-.vault-agent-hub__agent-badge.is-error .vault-agent-hub__agent-dot {
+.vault-agent-hub__runtime-state.is-error .vault-agent-hub__agent-dot {
   background-color: var(--text-error);
 }
 
-.vault-agent-hub__agent-name {
-  color: var(--text-normal);
-  font-size: var(--font-ui-small);
-  font-weight: var(--font-semibold, 600);
-}
-
 .vault-agent-hub__agent-state {
-  border-radius: var(--radius-s);
+  border-radius: 999px;
   font-family: var(--font-monospace-theme, var(--font-monospace));
-  font-size: var(--font-ui-smaller);
-  padding: 1px var(--size-4-2);
+  font-size: 11px;
+  font-weight: var(--font-medium, 500);
+  padding: 1px 7px;
 }
 
-.vault-agent-hub__agent-badge.is-running .vault-agent-hub__agent-state,
 .vault-agent-hub__fleet-pill.is-state-running .vault-agent-hub__agent-state {
-  background-color: var(--vah-accent-soft);
-  color: var(--text-accent);
-}
-
-.vault-agent-hub__agent-badge.is-idle .vault-agent-hub__agent-state,
-.vault-agent-hub__fleet-pill.is-state-idle .vault-agent-hub__agent-state {
   background-color: var(--vah-success-soft);
   color: var(--text-success);
 }
 
-.vault-agent-hub__agent-badge.is-blocked .vault-agent-hub__agent-state,
+.vault-agent-hub__fleet-pill.is-state-idle .vault-agent-hub__agent-state {
+  background-color: var(--background-modifier-hover);
+  color: var(--text-muted);
+}
+
 .vault-agent-hub__fleet-pill.is-state-blocked .vault-agent-hub__agent-state {
   background-color: var(--vah-warning-soft);
   color: var(--text-warning);
 }
 
-.vault-agent-hub__agent-badge.is-error .vault-agent-hub__agent-state,
 .vault-agent-hub__fleet-pill.is-state-error .vault-agent-hub__agent-state {
   background-color: var(--vah-error-soft);
   color: var(--text-error);
 }
 
-.vault-agent-hub__agent-badge.is-unknown .vault-agent-hub__agent-state {
-  background-color: var(--background-modifier-hover);
+.vault-agent-hub__runtime-task {
   color: var(--text-muted);
+  display: -webkit-box;
+  font-size: var(--font-ui-smaller);
+  line-height: 1.45;
+  margin: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
-.vault-agent-hub__agent-task {
-  color: var(--text-muted);
-  font-size: var(--font-ui-smaller);
-  overflow-wrap: anywhere;
+.vault-agent-hub__runtime-card-footer {
+  align-items: center;
+  border-top: var(--border-width, 1px) solid color-mix(in srgb, var(--vah-hairline) 70%, transparent);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: space-between;
+  margin-top: auto;
+  padding-top: 7px;
+}
+
+.vault-agent-hub__runtime-meta-left,
+.vault-agent-hub__runtime-meta-right {
+  align-items: center;
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
 }
 
 .vault-agent-hub__session-link {
@@ -457,68 +575,188 @@
   text-decoration: underline;
 }
 
-/* KPI strip */
+/* KPI strip + status distribution bar */
+.vault-agent-hub__metrics {
+  margin-bottom: var(--size-4-5);
+}
+
 .vault-agent-hub__kpis {
   display: grid;
   gap: var(--size-4-3);
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  margin-bottom: var(--size-4-3);
 }
 
 .vault-agent-hub__kpi-card {
-  background-color: var(--vah-surface);
-  border: var(--border-width, 1px) solid var(--vah-border);
+  background-color: var(--vah-card);
+  border: var(--border-width, 1px) solid var(--vah-hairline);
   border-radius: var(--radius-m);
-  overflow: hidden;
-  padding: var(--size-4-3) var(--size-4-4);
-  position: relative;
+  box-shadow: var(--vah-card-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 12px 14px;
 }
 
-.vault-agent-hub__kpi-card::before {
-  background-color: var(--vah-accent);
-  content: "";
-  height: 2px;
-  left: 0;
-  opacity: 0.75;
-  position: absolute;
-  top: 0;
-  width: 36%;
-}
-
-.vault-agent-hub__kpi-card.is-done::before {
-  background-color: var(--text-success);
-}
-
-.vault-agent-hub__kpi-card.is-pending::before {
-  background-color: var(--text-warning);
+.vault-agent-hub__kpi-head {
+  align-items: center;
+  display: flex;
+  gap: var(--size-4-2);
+  justify-content: space-between;
 }
 
 .vault-agent-hub__kpi-label {
   color: var(--text-muted);
-  display: block;
   font-size: var(--font-ui-smaller);
+  font-weight: var(--font-medium, 500);
+}
+
+.vault-agent-hub__kpi-icon {
+  align-items: center;
+  background-color: var(--vah-surface);
+  border-radius: var(--radius-s);
+  color: var(--text-muted);
+  display: inline-flex;
+  flex-shrink: 0;
+  height: 24px;
+  justify-content: center;
+  width: 24px;
+}
+
+.vault-agent-hub__kpi-icon svg {
+  height: 13px;
+  width: 13px;
+}
+
+.vault-agent-hub__kpi-card.is-active .vault-agent-hub__kpi-icon {
+  background-color: var(--vah-accent-soft);
+  color: var(--text-accent);
+}
+
+.vault-agent-hub__kpi-card.is-pending .vault-agent-hub__kpi-icon {
+  background-color: var(--vah-warning-soft);
+  color: var(--text-warning);
+}
+
+.vault-agent-hub__kpi-card.is-done .vault-agent-hub__kpi-icon {
+  background-color: var(--vah-success-soft);
+  color: var(--text-success);
+}
+
+.vault-agent-hub__kpi-card.is-outputs .vault-agent-hub__kpi-icon {
+  background-color: color-mix(in srgb, var(--color-cyan, var(--text-accent)) 14%, transparent);
+  color: var(--color-cyan, var(--text-accent));
 }
 
 .vault-agent-hub__kpi-value {
   color: var(--text-normal);
   display: block;
-  font-family: var(--font-monospace-theme, var(--font-monospace));
-  font-size: var(--font-ui-large);
+  font-family: var(--font-interface-theme, var(--font-interface));
+  font-size: calc(var(--font-ui-large) * 1.28);
+  font-variant-numeric: tabular-nums;
   font-weight: var(--font-bold, 700);
-  line-height: 1.2;
-  margin: var(--size-4-1) 0 2px;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+  margin-top: 2px;
 }
 
 .vault-agent-hub__kpi-sub {
   color: var(--text-faint);
   display: block;
   font-size: var(--font-ui-smaller);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Status distribution bar */
+.vault-agent-hub__distribution {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: var(--size-4-3);
+}
+
+.vault-agent-hub__dist-track {
+  background-color: var(--background-modifier-hover);
+  border-radius: 999px;
+  display: flex;
+  gap: 2px;
+  height: 7px;
+  overflow: hidden;
+  width: 100%;
+}
+
+.vault-agent-hub__dist-segment {
+  background-color: var(--text-muted);
+  flex-basis: 0;
+  flex-grow: var(--vah-seg-weight, 1);
+  min-width: 4px;
+}
+
+.vault-agent-hub__dist-segment.is-done {
+  background-color: var(--text-success);
+}
+
+.vault-agent-hub__dist-segment.is-in_progress {
+  background-color: var(--vah-accent);
+}
+
+.vault-agent-hub__dist-segment.is-review {
+  background-color: var(--text-warning);
+}
+
+.vault-agent-hub__dist-segment.is-todo {
+  background-color: color-mix(in srgb, var(--text-muted) 45%, transparent);
+}
+
+.vault-agent-hub__dist-segment.is-blocked {
+  background-color: var(--text-error);
+}
+
+.vault-agent-hub__dist-legend {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--size-4-2);
+  justify-content: space-between;
+}
+
+.vault-agent-hub__dist-legend-items {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--size-4-3);
+}
+
+.vault-agent-hub__dist-legend-item {
+  align-items: center;
+  color: var(--text-muted);
+  display: inline-flex;
+  font-size: var(--font-ui-smaller);
+  gap: 5px;
+}
+
+.vault-agent-hub__dist-legend-count {
+  color: var(--text-normal);
+  font-family: var(--font-monospace-theme, var(--font-monospace));
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--font-semibold, 600);
+}
+
+.vault-agent-hub__dist-pct {
+  background-color: var(--vah-success-soft);
+  border-radius: 999px;
+  color: var(--text-success);
+  font-family: var(--font-monospace-theme, var(--font-monospace));
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--font-semibold, 600);
+  padding: 1px 8px;
 }
 
 /* Empty onboarding state */
 .vault-agent-hub__empty-card {
   background-color: var(--vah-surface);
-  border: var(--border-width, 1px) solid var(--vah-border);
+  border: var(--border-width, 1px) solid var(--vah-hairline);
   border-radius: var(--radius-l);
   margin-bottom: var(--size-4-6);
   padding: var(--size-4-5);
@@ -541,7 +779,7 @@
 
 .vault-agent-hub__empty-paths {
   background-color: var(--vah-card);
-  border: var(--border-width, 1px) solid var(--vah-border);
+  border: var(--border-width, 1px) solid var(--vah-hairline);
   border-radius: var(--radius-s);
   color: var(--text-muted);
   font-family: var(--font-monospace-theme, var(--font-monospace));
@@ -556,11 +794,11 @@
   gap: var(--size-4-2);
 }
 
-/* Main layout: side-by-side in list mode; full-width stacked in 5-col board mode */
+/* Main layout: side-by-side in list mode; full-width stacked in board mode without box-in-box borders */
 .vault-agent-hub__main-grid {
   display: grid;
-  gap: var(--size-4-4);
-  grid-template-columns: minmax(0, 2.2fr) minmax(280px, 0.85fr);
+  gap: var(--size-4-5);
+  grid-template-columns: minmax(0, 2.2fr) minmax(290px, 0.9fr);
 }
 
 .vault-agent-hub__main-grid.is-board-mode {
@@ -568,11 +806,15 @@
 }
 
 .vault-agent-hub__panel {
-  background-color: var(--vah-surface);
-  border: var(--border-width, 1px) solid var(--vah-border);
-  border-radius: var(--radius-m);
+  background-color: transparent;
+  border: 0;
   min-width: 0;
-  padding: var(--size-4-3) var(--size-4-4);
+  padding: 0;
+}
+
+.vault-agent-hub__main-grid.is-board-mode .vault-agent-hub__outputs-panel {
+  border-top: var(--border-width, 1px) solid var(--vah-hairline);
+  padding-top: var(--size-4-5);
 }
 
 .vault-agent-hub__panel-head {
@@ -585,8 +827,8 @@
 }
 
 .vault-agent-hub__panel-title-group {
-  align-items: baseline;
-  display: flex;
+  align-items: center;
+  display: inline-flex;
   gap: var(--size-4-2);
 }
 
@@ -594,13 +836,18 @@
   color: var(--text-normal);
   font-size: var(--font-ui-medium);
   font-weight: var(--font-semibold, 600);
+  letter-spacing: -0.01em;
   margin: 0;
 }
 
 .vault-agent-hub__panel-count {
+  background-color: var(--vah-surface);
+  border-radius: 999px;
   color: var(--text-muted);
   font-family: var(--font-monospace-theme, var(--font-monospace));
-  font-size: var(--font-ui-smaller);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 8px;
 }
 
 .vault-agent-hub__panel-controls {
@@ -612,14 +859,14 @@
 
 /* Segmented controls (scope + view mode) */
 .vault-agent-hub__segmented {
-  background-color: var(--vah-card);
-  border: var(--border-width, 1px) solid var(--vah-border);
+  background-color: var(--vah-surface);
+  border: var(--border-width, 1px) solid var(--vah-hairline);
   border-radius: var(--radius-s);
   display: inline-flex;
   padding: 2px;
 }
 
-.vault-agent-hub__seg-btn {
+.vault-agent-hub .vault-agent-hub__seg-btn {
   align-items: center;
   background-color: transparent;
   border: 0;
@@ -634,17 +881,18 @@
   height: auto;
   min-height: 28px;
   min-width: 28px;
-  padding: 2px var(--size-4-2);
-  transition: background-color 0.14s ease, color 0.14s ease;
+  padding: 2px 9px;
+  transition: background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
 }
 
-.vault-agent-hub__seg-btn:hover {
+.vault-agent-hub .vault-agent-hub__seg-btn:hover {
   color: var(--text-normal);
 }
 
-.vault-agent-hub__seg-btn.is-active {
-  background-color: var(--vah-accent-soft);
-  color: var(--text-accent);
+.vault-agent-hub .vault-agent-hub__seg-btn.is-active {
+  background-color: var(--vah-card);
+  box-shadow: var(--vah-card-shadow);
+  color: var(--text-normal);
   font-weight: var(--font-semibold, 600);
 }
 
@@ -667,43 +915,44 @@
 .vault-agent-hub__tabs {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--size-4-1);
+  gap: 5px;
 }
 
-.vault-agent-hub__tab {
+.vault-agent-hub .vault-agent-hub__tab {
   align-items: center;
-  background-color: var(--vah-card);
-  border: var(--border-width, 1px) solid var(--vah-border);
-  border-radius: var(--radius-s);
+  background-color: transparent;
+  border: var(--border-width, 1px) solid transparent;
+  border-radius: 999px;
   box-shadow: none;
   color: var(--text-muted);
   cursor: pointer;
   display: inline-flex;
   font-size: var(--font-ui-smaller);
-  gap: var(--size-4-1);
+  gap: 5px;
   height: auto;
-  min-height: 30px;
-  min-width: 30px;
-  padding: 3px var(--size-4-2);
+  min-height: 28px;
+  min-width: 28px;
+  padding: 3px 10px;
   transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
-.vault-agent-hub__tab:hover {
+.vault-agent-hub .vault-agent-hub__tab:hover {
   background-color: var(--background-modifier-hover);
   color: var(--text-normal);
 }
 
-.vault-agent-hub__tab.is-active {
+.vault-agent-hub .vault-agent-hub__tab.is-active {
   background-color: var(--vah-accent-soft);
-  border-color: var(--vah-accent);
+  border-color: color-mix(in srgb, var(--vah-accent) 42%, transparent);
   color: var(--text-accent);
   font-weight: var(--font-semibold, 600);
 }
 
 .vault-agent-hub__tab-count {
-  color: var(--text-muted);
+  color: var(--text-faint);
   font-family: var(--font-monospace-theme, var(--font-monospace));
-  font-size: var(--font-ui-smaller);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 .vault-agent-hub__tab.is-active .vault-agent-hub__tab-count {
@@ -720,13 +969,13 @@
 
 .vault-agent-hub__search-input {
   background-color: var(--background-modifier-form-field, var(--vah-card));
-  border: var(--border-width, 1px) solid var(--vah-border);
+  border: var(--border-width, 1px) solid var(--vah-hairline);
   border-radius: var(--input-radius, var(--radius-s));
   color: var(--text-normal);
   flex: 1;
   font-size: var(--font-ui-smaller);
   min-height: 30px;
-  padding: 4px var(--size-4-2);
+  padding: 4px 10px;
   width: 100%;
 }
 
@@ -742,7 +991,7 @@
   align-items: center;
   display: flex;
   flex-wrap: wrap;
-  gap: var(--size-4-1);
+  gap: 6px;
 }
 
 .vault-agent-hub__folder-bar-label {
@@ -754,16 +1003,16 @@
 
 .vault-agent-hub__folder-chip {
   align-items: center;
-  background-color: var(--vah-card);
-  border: var(--border-width, 1px) solid var(--vah-border);
-  border-radius: var(--radius-s);
+  background-color: var(--vah-surface);
+  border: var(--border-width, 1px) solid var(--vah-hairline);
+  border-radius: 999px;
   color: var(--text-muted);
   display: inline-flex;
   font-family: var(--font-monospace-theme, var(--font-monospace));
-  font-size: var(--font-ui-smaller);
-  gap: 4px;
+  font-size: 11px;
+  gap: 5px;
   max-width: 240px;
-  padding: 2px 4px 2px var(--size-4-2);
+  padding: 2px 4px 2px 9px;
 }
 
 .vault-agent-hub__folder-chip.is-muted {
@@ -785,11 +1034,11 @@
   padding: 0 4px;
 }
 
-.vault-agent-hub__folder-chip-remove {
+.vault-agent-hub .vault-agent-hub__folder-chip-remove {
   align-items: center;
   background-color: transparent;
   border: 0;
-  border-radius: var(--radius-s);
+  border-radius: 999px;
   box-shadow: none;
   color: var(--text-faint);
   cursor: pointer;
@@ -800,12 +1049,12 @@
   width: 20px;
 }
 
-.vault-agent-hub__folder-chip-remove svg {
+.vault-agent-hub .vault-agent-hub__folder-chip-remove svg {
   height: 12px;
   width: 12px;
 }
 
-.vault-agent-hub__folder-chip-remove:hover {
+.vault-agent-hub .vault-agent-hub__folder-chip-remove:hover {
   background-color: var(--vah-error-soft);
   color: var(--text-error);
 }
@@ -813,13 +1062,13 @@
 .vault-agent-hub__folder-chip-toggle {
   background-color: transparent;
   border: var(--border-width, 1px) dashed var(--vah-border);
-  border-radius: var(--radius-s);
+  border-radius: 999px;
   box-shadow: none;
   color: var(--text-muted);
   cursor: pointer;
   font-size: var(--font-ui-smaller);
   height: auto;
-  padding: 2px var(--size-4-2);
+  padding: 2px 9px;
 }
 
 .vault-agent-hub__folder-chip-toggle:hover {
@@ -831,17 +1080,17 @@
   align-items: center;
   background-color: transparent;
   border: var(--border-width, 1px) dashed var(--vah-border);
-  border-radius: var(--radius-s);
+  border-radius: 999px;
   box-shadow: none;
   color: var(--text-muted);
   cursor: pointer;
   display: inline-flex;
   font-family: var(--font-monospace-theme, var(--font-monospace));
-  font-size: var(--font-ui-smaller);
+  font-size: 11px;
   gap: 5px;
   height: auto;
   min-height: 24px;
-  padding: 2px var(--size-4-2);
+  padding: 2px 9px;
   transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
@@ -854,11 +1103,13 @@
 
 .vault-agent-hub__empty-filter {
   align-items: center;
+  background-color: var(--vah-surface);
+  border-radius: var(--radius-m);
   display: flex;
   flex-wrap: wrap;
   gap: var(--size-4-3);
   justify-content: space-between;
-  padding: var(--size-4-3) 0;
+  padding: var(--size-4-4);
 }
 
 .vault-agent-hub__empty-filter-actions {
@@ -891,11 +1142,11 @@
   font-size: var(--font-ui-smaller);
 }
 
-.vault-agent-hub__empty-lane-pill {
+.vault-agent-hub .vault-agent-hub__empty-lane-pill {
   align-items: center;
-  background-color: var(--vah-card);
-  border: var(--border-width, 1px) dashed var(--vah-border);
-  border-radius: var(--radius-s);
+  background-color: transparent;
+  border: var(--border-width, 1px) dashed var(--vah-hairline);
+  border-radius: 999px;
   box-shadow: none;
   color: var(--text-muted);
   cursor: pointer;
@@ -904,11 +1155,11 @@
   gap: 5px;
   height: auto;
   min-height: 24px;
-  padding: 2px var(--size-4-2);
+  padding: 2px 9px;
   transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
-.vault-agent-hub__empty-lane-pill:hover {
+.vault-agent-hub .vault-agent-hub__empty-lane-pill:hover {
   background-color: var(--background-modifier-hover);
   border-color: var(--vah-border-hover);
   border-style: solid;
@@ -919,12 +1170,13 @@
   color: var(--text-faint);
   font-family: var(--font-monospace-theme, var(--font-monospace));
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
-.vault-agent-hub__kanban-toggle {
+.vault-agent-hub .vault-agent-hub__kanban-toggle {
   align-items: center;
   background-color: transparent;
-  border: var(--border-width, 1px) solid var(--vah-border);
+  border: var(--border-width, 1px) solid var(--vah-hairline);
   border-radius: var(--radius-s);
   box-shadow: none;
   color: var(--text-muted);
@@ -934,12 +1186,12 @@
   gap: 5px;
   height: auto;
   min-height: 26px;
-  padding: 2px var(--size-4-2);
+  padding: 2px 9px;
   transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
   white-space: nowrap;
 }
 
-.vault-agent-hub__kanban-toggle:hover {
+.vault-agent-hub .vault-agent-hub__kanban-toggle:hover {
   background-color: var(--background-modifier-hover);
   border-color: var(--vah-border-hover);
   color: var(--text-normal);
@@ -949,7 +1201,7 @@
   align-items: start;
   display: grid;
   gap: var(--size-4-3);
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
   padding-bottom: var(--size-4-1);
 }
 
@@ -957,52 +1209,35 @@
   grid-template-columns: 1fr;
 }
 
+/* Soft recessed lane troughs */
 .vault-agent-hub__lane {
-  background-color: var(--background-primary-alt, var(--background-primary));
-  border: var(--border-width, 1px) solid var(--vah-border);
-  border-top: 3px solid var(--vah-border-hover);
-  border-radius: var(--radius-m);
+  background-color: var(--vah-surface);
+  border: var(--border-width, 1px) solid var(--vah-hairline);
+  border-radius: var(--radius-l);
   display: flex;
   flex-direction: column;
   min-height: 112px;
   min-width: 0;
-  padding: var(--size-4-2) var(--size-4-2) var(--size-4-3);
+  padding: 12px 11px;
 }
 
 .vault-agent-hub__lane.is-empty {
   min-height: 88px;
 }
 
-.vault-agent-hub__lane.is-in_progress {
-  border-top-color: var(--vah-accent);
-}
-
-.vault-agent-hub__lane.is-review {
-  border-top-color: var(--text-warning);
-}
-
-.vault-agent-hub__lane.is-blocked {
-  border-top-color: var(--text-error);
-}
-
-.vault-agent-hub__lane.is-done {
-  border-top-color: var(--text-success);
-}
-
 .vault-agent-hub__lane-head {
   align-items: center;
-  border-bottom: var(--border-width, 1px) solid var(--vah-border);
   display: flex;
   gap: var(--size-4-2);
   justify-content: space-between;
-  margin-bottom: var(--size-4-2);
-  padding: 2px var(--size-4-1) var(--size-4-2);
+  margin-bottom: 10px;
+  padding: 0 3px;
 }
 
 .vault-agent-hub__lane-title-group {
   align-items: center;
   display: inline-flex;
-  gap: var(--size-4-2);
+  gap: 7px;
   min-width: 0;
 }
 
@@ -1010,8 +1245,8 @@
   background-color: var(--text-muted);
   border-radius: 50%;
   flex-shrink: 0;
-  height: 7px;
-  width: 7px;
+  height: 8px;
+  width: 8px;
 }
 
 .vault-agent-hub__lane-dot.is-in_progress {
@@ -1038,19 +1273,20 @@
 }
 
 .vault-agent-hub__lane-count {
-  background-color: var(--background-secondary);
-  border: var(--border-width, 1px) solid var(--vah-border);
-  border-radius: var(--radius-s);
+  background-color: var(--vah-card);
+  border-radius: 999px;
   color: var(--text-muted);
   font-family: var(--font-monospace-theme, var(--font-monospace));
-  font-size: var(--font-ui-smaller);
-  padding: 0 var(--size-4-2);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--font-semibold, 600);
+  padding: 1px 8px;
 }
 
 .vault-agent-hub__lane-body {
   display: flex;
   flex-direction: column;
-  gap: var(--size-4-2);
+  gap: 9px;
 }
 
 .vault-agent-hub__lane-empty {
@@ -1060,14 +1296,14 @@
 }
 
 .vault-agent-hub__lane-more-btn {
-  background-color: var(--vah-card);
-  border: var(--border-width, 1px) dashed var(--vah-border);
-  border-radius: var(--radius-s);
+  background-color: transparent;
+  border: var(--border-width, 1px) dashed var(--vah-hairline);
+  border-radius: var(--radius-m);
   color: var(--text-muted);
   cursor: pointer;
   font-size: var(--font-ui-smaller);
   font-weight: var(--font-medium, 500);
-  margin-top: var(--size-4-2);
+  margin-top: 10px;
   min-height: 32px;
   padding: var(--size-4-1) var(--size-4-2);
   text-align: center;
@@ -1076,7 +1312,7 @@
 }
 
 .vault-agent-hub__lane-more-btn:hover {
-  background-color: var(--background-modifier-hover);
+  background-color: var(--vah-card);
   border-color: var(--vah-accent);
   color: var(--text-accent);
 }
@@ -1085,25 +1321,41 @@
 .vault-agent-hub__compact-list {
   display: flex;
   flex-direction: column;
-  gap: var(--size-4-2);
+  gap: 9px;
 }
 
-/* Task cards */
+/* Elevated Task cards */
 .vault-agent-hub__task-card {
   background-color: var(--vah-card);
-  border: var(--border-width, 1px) solid var(--vah-border);
-  border-left: 3px solid var(--vah-harness-accent);
+  border: var(--border-width, 1px) solid var(--vah-hairline);
+  border-left: 3px solid var(--vah-card-accent);
   border-radius: var(--radius-m);
+  box-shadow: var(--vah-card-shadow);
   color: var(--text-normal);
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 10px 11px;
-  transition: border-color 0.14s ease, background-color 0.14s ease;
+  gap: 7px;
+  padding: 11px 12px;
+  transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+}
+
+.vault-agent-hub__task-card.is-priority-high {
+  --vah-card-accent: var(--text-error);
+}
+
+.vault-agent-hub__task-card.is-priority-medium {
+  --vah-card-accent: var(--text-warning);
+}
+
+.vault-agent-hub__task-card.has-harness {
+  --vah-card-accent: var(--vah-harness-accent);
 }
 
 .vault-agent-hub__task-card:hover {
-  border-color: color-mix(in srgb, var(--vah-harness-accent) 60%, var(--vah-border-hover));
+  border-color: var(--vah-border-hover);
+  border-left-color: var(--vah-card-accent);
+  box-shadow: var(--vah-card-shadow-hover);
+  transform: translateY(-1px);
 }
 
 .vault-agent-hub__task-card-top {
@@ -1119,7 +1371,7 @@
   align-items: center;
   display: flex;
   flex-wrap: wrap;
-  gap: var(--size-4-1);
+  gap: 5px;
   min-width: 0;
 }
 
@@ -1143,14 +1395,13 @@
 .vault-agent-hub__meta-pill {
   border-radius: var(--radius-s);
   font-family: var(--font-monospace-theme, var(--font-monospace));
-  font-size: var(--font-ui-smaller);
+  font-size: 11px;
   font-weight: var(--font-semibold, 600);
   padding: 1px 6px;
 }
 
 .vault-agent-hub__meta-pill {
-  background-color: var(--background-secondary);
-  border: var(--border-width, 1px) solid var(--vah-border);
+  background-color: var(--vah-surface);
   color: var(--text-muted);
   font-weight: var(--font-normal, 400);
 }
@@ -1184,7 +1435,8 @@
   align-items: center;
   color: var(--text-muted);
   display: inline-flex;
-  font-size: var(--font-ui-smaller);
+  font-size: 11px;
+  font-weight: var(--font-medium, 500);
   gap: 4px;
 }
 
@@ -1227,9 +1479,9 @@
   font-size: calc(var(--font-ui-small) + 0.5px);
   font-weight: var(--font-semibold, 600);
   height: auto;
-  line-height: 1.38;
+  line-height: 1.4;
   overflow-wrap: anywhere;
-  padding: 1px 0;
+  padding: 0;
   text-align: left;
   white-space: normal;
   width: 100%;
@@ -1244,7 +1496,6 @@
 
 .vault-agent-hub__task-title-btn:hover {
   color: var(--text-accent);
-  text-decoration: underline;
 }
 
 .vault-agent-hub__task-summary {
@@ -1268,67 +1519,73 @@
   display: flex;
   flex-wrap: wrap;
   font-size: var(--font-ui-smaller);
-  gap: 4px;
+  gap: 5px;
 }
 
 .vault-agent-hub__time-label {
   color: var(--text-faint);
   flex-shrink: 0;
   font-family: var(--font-monospace-theme, var(--font-monospace));
-  font-size: var(--font-ui-smaller);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 .vault-agent-hub__agent-chip {
   align-items: center;
-  background-color: color-mix(in srgb, var(--vah-harness-accent) 12%, var(--background-secondary));
-  border: var(--border-width, 1px) solid color-mix(in srgb, var(--vah-harness-accent) 34%, var(--vah-border));
+  background-color: color-mix(in srgb, var(--vah-harness-accent) 12%, transparent);
   border-radius: var(--radius-s);
   color: var(--text-normal);
   display: inline-flex;
   font-family: var(--font-monospace-theme, var(--font-monospace));
-  font-size: var(--font-ui-smaller);
+  font-size: 11px;
   font-weight: var(--font-medium, 500);
   gap: 4px;
+  padding: 1px 7px;
+}
+
+/* Soft borderless translucent tag pills */
+.vault-agent-hub__tag {
+  background-color: color-mix(in srgb, var(--interactive-accent) 8%, var(--background-secondary));
+  border-radius: var(--radius-s);
+  color: var(--text-muted);
+  font-family: var(--font-monospace-theme, var(--font-monospace));
+  font-size: 11px;
   padding: 1px 6px;
 }
 
-.vault-agent-hub__tag {
-  color: var(--text-faint);
-  font-family: var(--font-monospace-theme, var(--font-monospace));
-  font-size: var(--font-ui-smaller);
-}
-
 .vault-agent-hub__tag-overflow {
-  background-color: var(--background-secondary);
+  background-color: var(--vah-surface);
   border-radius: var(--radius-s);
   color: var(--text-faint);
   font-family: var(--font-monospace-theme, var(--font-monospace));
-  font-size: var(--font-ui-smaller);
-  padding: 0 5px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px;
 }
 
+/* Ghost single-row card footer */
 .vault-agent-hub__card-actions {
   align-items: center;
-  border-top: var(--border-width, 1px) solid var(--vah-border);
+  border-top: var(--border-width, 1px) solid color-mix(in srgb, var(--vah-hairline) 65%, transparent);
   display: flex;
   flex-wrap: nowrap;
-  gap: 6px;
+  gap: 4px;
   justify-content: space-between;
   margin-top: 2px;
-  padding-top: 7px;
+  padding-top: 6px;
 }
 
 .vault-agent-hub__card-actions-group {
   align-items: center;
   display: inline-flex;
   flex-shrink: 0;
-  gap: 4px;
+  gap: 3px;
   min-width: 0;
 }
 
-.vault-agent-hub__status-select {
-  background-color: var(--background-secondary);
-  border: var(--border-width, 1px) solid var(--vah-border);
+.vault-agent-hub .vault-agent-hub__card-actions .vault-agent-hub__status-select {
+  background-color: transparent;
+  border: var(--border-width, 1px) solid transparent;
   border-radius: var(--radius-s);
   box-shadow: none;
   color: var(--text-muted);
@@ -1338,43 +1595,44 @@
   max-width: 118px;
   min-height: 26px;
   min-width: 0;
-  padding: 1px 20px 1px 7px;
+  padding: 1px 18px 1px 6px;
+  transition: background-color 0.14s ease, color 0.14s ease;
   width: auto;
 }
 
-.vault-agent-hub__status-select:hover {
-  border-color: var(--vah-border-hover);
+.vault-agent-hub .vault-agent-hub__card-actions .vault-agent-hub__status-select:hover {
+  background-color: var(--background-modifier-hover);
   color: var(--text-normal);
 }
 
-.vault-agent-hub__card-btn {
+.vault-agent-hub .vault-agent-hub__card-actions .vault-agent-hub__card-btn {
   align-items: center;
   background-color: transparent;
-  border: var(--border-width, 1px) solid var(--vah-border);
+  border: var(--border-width, 1px) solid transparent;
   border-radius: var(--radius-s);
   box-shadow: none;
   color: var(--text-muted);
   cursor: pointer;
   display: inline-flex;
   font-size: 11px;
+  font-weight: var(--font-medium, 500);
   gap: 4px;
   height: 26px;
   min-height: 26px;
   padding: 1px 7px;
-  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  transition: background-color 0.14s ease, color 0.14s ease;
   white-space: nowrap;
 }
 
-.vault-agent-hub__card-btn:hover {
-  background-color: var(--background-modifier-hover);
-  border-color: var(--vah-border-hover);
-  color: var(--text-normal);
+.vault-agent-hub .vault-agent-hub__card-actions .vault-agent-hub__card-btn:hover {
+  background-color: var(--vah-accent-soft);
+  color: var(--text-accent);
 }
 
-.vault-agent-hub__icon-btn {
+.vault-agent-hub .vault-agent-hub__card-actions .vault-agent-hub__icon-btn {
   align-items: center;
   background-color: transparent;
-  border: var(--border-width, 1px) solid var(--vah-border);
+  border: var(--border-width, 1px) solid transparent;
   border-radius: var(--radius-s);
   box-shadow: none;
   color: var(--text-muted);
@@ -1384,22 +1642,21 @@
   height: 26px;
   justify-content: center;
   padding: 0;
-  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  transition: background-color 0.14s ease, color 0.14s ease;
   width: 26px;
 }
 
-.vault-agent-hub__icon-btn svg {
+.vault-agent-hub .vault-agent-hub__card-actions .vault-agent-hub__icon-btn svg {
   height: 13px;
   width: 13px;
 }
 
-.vault-agent-hub__icon-btn:hover {
+.vault-agent-hub .vault-agent-hub__card-actions .vault-agent-hub__icon-btn:hover {
   background-color: var(--background-modifier-hover);
-  border-color: var(--vah-accent);
   color: var(--text-accent);
 }
 
-/* Recent outputs list */
+/* Recent outputs card grid */
 .vault-agent-hub__output-list {
   display: flex;
   flex-direction: column;
@@ -1409,39 +1666,97 @@
 .vault-agent-hub__main-grid.is-board-mode .vault-agent-hub__output-list {
   display: grid;
   gap: var(--size-4-3);
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(268px, 1fr));
 }
 
 .vault-agent-hub__output-row {
-  align-items: flex-start;
+  align-items: stretch;
   background-color: var(--vah-card);
-  border: var(--border-width, 1px) solid var(--vah-border);
-  border-radius: var(--radius-s);
+  border: var(--border-width, 1px) solid var(--vah-hairline);
+  border-radius: var(--radius-m);
+  box-shadow: var(--vah-card-shadow);
   color: var(--text-normal);
   cursor: pointer;
   display: flex;
   flex-direction: column;
-  gap: var(--size-4-1);
-  height: auto;
+  gap: 8px;
+  height: 100%;
   min-height: 48px;
-  padding: var(--size-4-3);
+  padding: 12px 14px;
   text-align: left;
-  transition: background-color 0.14s ease, border-color 0.14s ease;
+  transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
   white-space: normal;
   width: 100%;
 }
 
+.vault-agent-hub__output-row.has-harness {
+  border-left: 3px solid var(--vah-harness-accent);
+}
+
 .vault-agent-hub__output-row:hover {
-  background-color: var(--background-modifier-hover);
-  border-color: var(--vah-accent);
+  border-color: var(--vah-border-hover);
+  box-shadow: var(--vah-card-shadow-hover);
+  transform: translateY(-1px);
+}
+
+.vault-agent-hub__output-row.has-harness:hover {
+  border-left-color: var(--vah-harness-accent);
+}
+
+.vault-agent-hub__output-top {
+  align-items: center;
+  display: flex;
+  gap: var(--size-4-2);
+  justify-content: space-between;
+}
+
+.vault-agent-hub__output-doc-icon {
+  align-items: center;
+  background-color: var(--vah-surface);
+  border-radius: var(--radius-s);
+  color: var(--text-muted);
+  display: inline-flex;
+  height: 24px;
+  justify-content: center;
+  width: 24px;
+}
+
+.vault-agent-hub__output-doc-icon svg {
+  height: 13px;
+  width: 13px;
+}
+
+.vault-agent-hub__output-time-pill {
+  background-color: var(--vah-surface);
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-family: var(--font-monospace-theme, var(--font-monospace));
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 8px;
 }
 
 .vault-agent-hub__output-title {
   color: var(--text-normal);
+  display: -webkit-box;
   font-size: var(--font-ui-small);
   font-weight: var(--font-semibold, 600);
-  line-height: 1.35;
+  line-height: 1.4;
+  overflow: hidden;
   overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.vault-agent-hub__output-summary {
+  color: var(--text-muted);
+  display: -webkit-box;
+  font-size: var(--font-ui-smaller);
+  line-height: 1.45;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
 }
 
 .vault-agent-hub__output-meta {
@@ -1450,14 +1765,25 @@
   display: flex;
   flex-wrap: wrap;
   font-size: var(--font-ui-smaller);
-  gap: var(--size-4-2);
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 2px;
 }
 
-.vault-agent-hub__output-summary {
+.vault-agent-hub__output-folder-pill {
+  align-items: center;
+  background-color: var(--vah-surface);
+  border-radius: 999px;
   color: var(--text-muted);
-  font-size: var(--font-ui-smaller);
-  line-height: 1.4;
-  overflow-wrap: anywhere;
+  display: inline-flex;
+  font-family: var(--font-monospace-theme, var(--font-monospace));
+  font-size: 11px;
+  gap: 4px;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 1px 8px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .vault-agent-hub__muted-note {
@@ -1631,6 +1957,19 @@
   gap: var(--size-4-2);
 }
 
+/* Respect reduced motion preferences */
+@media (prefers-reduced-motion: reduce) {
+  .vault-agent-hub__agent-dot.is-pulse {
+    animation: none;
+  }
+
+  .vault-agent-hub__task-card:hover,
+  .vault-agent-hub__runtime-card:hover,
+  .vault-agent-hub__output-row:hover {
+    transform: none;
+  }
+}
+
 /* Touch targets >= 44x44px on touch devices and Obsidian mobile */
 @media (pointer: coarse) {
   .vault-agent-hub__button,
@@ -1676,12 +2015,8 @@
     grid-template-columns: 1fr;
   }
 
-  .vault-agent-hub__panel {
-    padding: var(--size-4-3);
-  }
-
   .vault-agent-hub__kpi-card {
-    padding: var(--size-4-2) var(--size-4-3);
+    padding: 10px 12px;
   }
 
   .vault-agent-hub__kanban {
@@ -1693,8 +2028,12 @@
     grid-template-columns: 1fr;
   }
 
+  .vault-agent-hub__runtime-grid {
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  }
+
   .vault-agent-hub__main-grid.is-board-mode .vault-agent-hub__output-list {
-    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(228px, 1fr));
   }
 
   .vault-agent-hub__search-row {
@@ -1723,11 +2062,11 @@
     gap: var(--size-4-2);
   }
 
-  .vault-agent-hub__panel {
-    padding: var(--size-4-2) var(--size-4-3);
+  .vault-agent-hub__kanban {
+    grid-template-columns: 1fr;
   }
 
-  .vault-agent-hub__kanban {
+  .vault-agent-hub__runtime-grid {
     grid-template-columns: 1fr;
   }
 

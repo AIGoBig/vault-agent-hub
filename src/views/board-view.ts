@@ -13,6 +13,7 @@ import { CreateTaskModal } from "../modals/create-task-modal";
 import { DispatchTaskModal } from "../modals/dispatch-modal";
 import {
   computeBoardCounts,
+  computeStatusDistribution,
   filterAndSortTasks,
   formatRelativeTime,
   getAgentStateLabel,
@@ -613,6 +614,7 @@ export class AgentHubView extends ItemView {
     this.syncLayoutModeClasses();
     const component = this.resetRenderComponent();
     this.renderHarnessFleet(this.snapshot.fleet, component);
+    this.renderExternalStatus(this.snapshot.externalStatus);
     this.renderKpis(this.snapshot);
     this.renderEmptyState(this.snapshot, component);
     this.renderScopeSwitch(component);
@@ -781,6 +783,16 @@ export class AgentHubView extends ItemView {
     }
   }
 
+  private getHarnessDisplayLabel(harnessId: string): string {
+    if (!harnessId) {
+      return "";
+    }
+    const matched = this.snapshot?.fleet.find(
+      (item) => item.harnessId === harnessId,
+    );
+    return matched ? matched.name : harnessId;
+  }
+
   private renderExternalStatus(status: ExternalAgentStatusSnapshot): void {
     const container = this.statusStripContainerEl;
     if (!container) {
@@ -790,36 +802,69 @@ export class AgentHubView extends ItemView {
     if (!status.exists) {
       return;
     }
+    if (!status.parseError && status.agents.length === 0) {
+      return;
+    }
 
     const strip = container.createEl("section", {
       cls: status.parseError
-        ? "vault-agent-hub__status-strip is-error"
-        : "vault-agent-hub__status-strip",
-      attr: { "aria-label": "Agent runtime status" },
+        ? "vault-agent-hub__runtime is-error"
+        : "vault-agent-hub__runtime",
+      attr: { "aria-label": "Live runtime" },
     });
 
-    const head = strip.createDiv({ cls: "vault-agent-hub__status-strip-head" });
-    head.createEl("h2", {
+    const head = strip.createDiv({ cls: "vault-agent-hub__runtime-head" });
+    const titleGroup = head.createDiv({
+      cls: "vault-agent-hub__panel-title-group",
+    });
+    const titleIcon = titleGroup.createSpan({
+      cls: "vault-agent-hub__section-icon",
+      attr: { "aria-hidden": "true" },
+    });
+    setIcon(titleIcon, "activity");
+    titleGroup.createEl("h2", {
       cls: "vault-agent-hub__status-strip-title",
-      text: "Runtime status",
+      text: "Live runtime",
     });
 
-    const metaParts: string[] = [
-      status.sourcePath,
-      `Schema v${status.schemaVersion}`,
-    ];
-    if (status.agents.length > 0) {
-      metaParts.push(`${status.agents.length} entries`);
+    const visibleAgents = this.activeHarnessFilter
+      ? status.agents.filter(
+          (agent) => agent.harness === this.activeHarnessFilter,
+        )
+      : status.agents;
+
+    const runningCount = visibleAgents.filter(
+      (agent) => agent.state === "running",
+    ).length;
+
+    if (!status.parseError) {
+      const countText = this.activeHarnessFilter
+        ? `${visibleAgents.length} of ${status.agents.length}`
+        : runningCount > 0
+          ? `${runningCount} running · ${visibleAgents.length} total`
+          : `${visibleAgents.length} active`;
+      titleGroup.createSpan({
+        cls: "vault-agent-hub__status-strip-meta",
+        text: countText,
+      });
     }
+
+    const headRight = head.createDiv({
+      cls: "vault-agent-hub__runtime-head-right",
+    });
+    let freshnessText = "Synced";
     if (status.updatedAt) {
       const parsed = Date.parse(status.updatedAt);
       if (Number.isFinite(parsed)) {
-        metaParts.push(`Updated ${formatRelativeTime(parsed)}`);
+        freshnessText = `Synced ${formatRelativeTime(parsed)}`;
       }
     }
-    head.createSpan({
-      cls: "vault-agent-hub__status-strip-meta",
-      text: metaParts.join(" · "),
+    headRight.createSpan({
+      cls: "vault-agent-hub__freshness-pill",
+      text: freshnessText,
+      attr: {
+        title: `${status.sourcePath} (Schema v${status.schemaVersion})`,
+      },
     });
 
     if (status.parseError) {
@@ -830,60 +875,101 @@ export class AgentHubView extends ItemView {
       return;
     }
 
-    if (status.agents.length === 0) {
+    if (visibleAgents.length === 0) {
+      const harnessName = this.getHarnessDisplayLabel(this.activeHarnessFilter);
       strip.createEl("p", {
         cls: "vault-agent-hub__muted-note",
-        text: "No agent entries listed in the status file.",
+        text: `No live runtime entries for ${harnessName}.`,
       });
       return;
     }
 
-    const badges = strip.createDiv({ cls: "vault-agent-hub__agent-badges" });
-    for (const agent of status.agents) {
+    const grid = strip.createDiv({
+      cls: "vault-agent-hub__runtime-grid",
+      attr: { role: "list" },
+    });
+
+    for (const agent of visibleAgents) {
       const harnessClass = getHarnessStyleClass(agent.harness);
-      const badge = badges.createDiv({
-        cls: harnessClass
-          ? `vault-agent-hub__agent-badge is-${agent.state} ${harnessClass}`
-          : `vault-agent-hub__agent-badge is-${agent.state}`,
+      const cardClasses = [
+        "vault-agent-hub__runtime-card",
+        `is-${agent.state}`,
+      ];
+      if (harnessClass) {
+        cardClasses.push(harnessClass);
+      }
+
+      const card = grid.createEl("article", {
+        cls: cardClasses.join(" "),
+        attr: { role: "listitem" },
       });
-      badge.createSpan({
-        cls: "vault-agent-hub__agent-dot",
+
+      const topRow = card.createDiv({
+        cls: "vault-agent-hub__runtime-card-top",
+      });
+      topRow.createSpan({
+        cls: "vault-agent-hub__runtime-name",
+        text: agent.name,
+        attr: { title: agent.name },
+      });
+
+      const statePill = topRow.createSpan({
+        cls: `vault-agent-hub__runtime-state is-${agent.state}`,
+      });
+      statePill.createSpan({
+        cls:
+          agent.state === "running"
+            ? "vault-agent-hub__agent-dot is-pulse"
+            : "vault-agent-hub__agent-dot",
         attr: { "aria-hidden": "true" },
       });
-      badge.createSpan({
-        cls: "vault-agent-hub__agent-name",
-        text: agent.name,
+      statePill.createSpan({ text: getAgentStateLabel(agent.state) });
+
+      if (agent.task) {
+        card.createEl("p", {
+          cls: "vault-agent-hub__runtime-task",
+          text: agent.task,
+          attr: { title: agent.task },
+        });
+      }
+
+      const footer = card.createDiv({
+        cls: "vault-agent-hub__runtime-card-footer",
       });
-      badge.createSpan({
-        cls: "vault-agent-hub__agent-state",
-        text: getAgentStateLabel(agent.state),
+      const metaLeft = footer.createDiv({
+        cls: "vault-agent-hub__runtime-meta-left",
       });
+      if (agent.harness) {
+        this.renderHarnessChip(
+          metaLeft,
+          agent.harness,
+          this.getHarnessDisplayLabel(agent.harness),
+        );
+      }
       if (agent.model) {
-        badge.createSpan({
+        metaLeft.createSpan({
           cls: "vault-agent-hub__meta-pill",
           text: agent.model,
         });
       }
       if (agent.effort) {
-        badge.createSpan({
+        metaLeft.createSpan({
           cls: "vault-agent-hub__meta-pill",
           text: getEffortLabel(agent.effort),
         });
       }
-      if (agent.task) {
-        badge.createSpan({
-          cls: "vault-agent-hub__agent-task",
-          text: agent.task,
-        });
-      }
+
+      const metaRight = footer.createDiv({
+        cls: "vault-agent-hub__runtime-meta-right",
+      });
       if (agent.updatedMs !== null) {
-        badge.createSpan({
-          cls: "vault-agent-hub__status-strip-meta",
+        metaRight.createSpan({
+          cls: "vault-agent-hub__time-label",
           text: formatRelativeTime(agent.updatedMs),
         });
       }
       if (agent.sessionUrl) {
-        badge.createEl("a", {
+        metaRight.createEl("a", {
           cls: "vault-agent-hub__session-link",
           text: "Open session",
           attr: {
@@ -905,35 +991,52 @@ export class AgentHubView extends ItemView {
     container.empty();
 
     const settings = this.host.getSettings();
-    const scopedTasks = this.getScopeFilteredTasks(snapshot);
+    const scopeTasks = this.getScopeFilteredTasks(snapshot);
+    const activeTasks = this.activeHarnessFilter
+      ? scopeTasks.filter((task) => task.harness === this.activeHarnessFilter)
+      : scopeTasks;
+    const activeOutputs = this.activeHarnessFilter
+      ? snapshot.outputs.filter(
+          (output) => output.harness === this.activeHarnessFilter,
+        )
+      : snapshot.outputs;
+
     const counts =
-      this.taskScopeMode === "agent-first"
+      this.taskScopeMode === "agent-first" || this.activeHarnessFilter.length > 0
         ? computeBoardCounts(
-            scopedTasks,
-            snapshot.outputs,
+            activeTasks,
+            activeOutputs,
             snapshot.scannedAtMs,
             settings.recentWindowDays,
           )
         : snapshot.counts;
 
-    const kpiGrid = container.createEl("section", {
-      cls: "vault-agent-hub__kpis",
+    const metricsSection = container.createEl("section", {
+      cls: "vault-agent-hub__metrics",
       attr: { "aria-label": "Board metrics" },
+    });
+
+    const kpiGrid = metricsSection.createDiv({
+      cls: "vault-agent-hub__kpis",
     });
 
     const items: Array<{
       label: string;
       value: number;
       sub: string;
+      icon: string;
       extraClass?: string;
     }> = [
       {
         label: this.taskScopeMode === "agent-first" ? "Agent tasks" : "Total tasks",
         value: counts.total,
         sub:
-          this.taskScopeMode === "agent-first"
-            ? `${snapshot.counts.total} in folders`
-            : "Non-noise scanned",
+          this.activeHarnessFilter.length > 0
+            ? this.getHarnessDisplayLabel(this.activeHarnessFilter)
+            : this.taskScopeMode === "agent-first"
+              ? `${snapshot.counts.total} in folders`
+              : "Non-noise scanned",
+        icon: this.taskScopeMode === "agent-first" ? "bot" : "layers",
       },
       {
         label: "In progress",
@@ -942,23 +1045,32 @@ export class AgentHubView extends ItemView {
           counts.blocked > 0
             ? `${counts.blocked} blocked`
             : "Active right now",
+        icon: "play-circle",
+        extraClass: "is-active",
       },
       {
         label: "Todo & review",
         value: counts.todoAndReview,
         sub: `${counts.todo} todo · ${counts.review} review`,
+        icon: "clock",
         extraClass: "is-pending",
       },
       {
         label: "Done",
         value: counts.done,
         sub: "Completed tasks",
+        icon: "check-circle-2",
         extraClass: "is-done",
       },
       {
         label: `Outputs (${settings.recentWindowDays}d)`,
-        value: snapshot.counts.recentOutputs,
-        sub: `${snapshot.outputs.length} shown`,
+        value:
+          this.activeHarnessFilter.length > 0
+            ? counts.recentOutputs
+            : snapshot.counts.recentOutputs,
+        sub: `${activeOutputs.length} shown`,
+        icon: "file-text",
+        extraClass: "is-outputs",
       },
     ];
 
@@ -968,12 +1080,75 @@ export class AgentHubView extends ItemView {
           ? `vault-agent-hub__kpi-card ${item.extraClass}`
           : "vault-agent-hub__kpi-card",
       });
-      card.createSpan({ cls: "vault-agent-hub__kpi-label", text: item.label });
+      const cardHead = card.createDiv({ cls: "vault-agent-hub__kpi-head" });
+      cardHead.createSpan({
+        cls: "vault-agent-hub__kpi-label",
+        text: item.label,
+      });
+      const iconBadge = cardHead.createSpan({
+        cls: "vault-agent-hub__kpi-icon",
+        attr: { "aria-hidden": "true" },
+      });
+      setIcon(iconBadge, item.icon);
       card.createEl("strong", {
         cls: "vault-agent-hub__kpi-value",
         text: String(item.value),
       });
       card.createSpan({ cls: "vault-agent-hub__kpi-sub", text: item.sub });
+    }
+
+    const distribution = computeStatusDistribution(counts);
+    if (distribution.total > 0) {
+      const distWrap = metricsSection.createDiv({
+        cls: "vault-agent-hub__distribution",
+        attr: {
+          role: "img",
+          "aria-label": `Task status distribution: ${distribution.segments
+            .map((seg) => `${seg.label} ${seg.count}`)
+            .join(", ")}`,
+        },
+      });
+
+      const track = distWrap.createDiv({
+        cls: "vault-agent-hub__dist-track",
+      });
+      for (const segment of distribution.segments) {
+        const segEl = track.createDiv({
+          cls: `vault-agent-hub__dist-segment is-${segment.status}`,
+          attr: {
+            title: `${segment.label}: ${segment.count} (${segment.percent}%)`,
+          },
+        });
+        segEl.setCssProps({
+          "--vah-seg-weight": String(segment.count),
+        });
+      }
+
+      const legend = distWrap.createDiv({
+        cls: "vault-agent-hub__dist-legend",
+      });
+      const legendItems = legend.createDiv({
+        cls: "vault-agent-hub__dist-legend-items",
+      });
+      for (const segment of distribution.segments) {
+        const itemEl = legendItems.createSpan({
+          cls: "vault-agent-hub__dist-legend-item",
+        });
+        itemEl.createSpan({
+          cls: `vault-agent-hub__lane-dot is-${segment.status}`,
+          attr: { "aria-hidden": "true" },
+        });
+        itemEl.createSpan({ text: segment.label });
+        itemEl.createSpan({
+          cls: "vault-agent-hub__dist-legend-count",
+          text: String(segment.count),
+        });
+      }
+
+      legend.createSpan({
+        cls: "vault-agent-hub__dist-pct",
+        text: `${distribution.donePercent}% done`,
+      });
     }
   }
 
@@ -1709,7 +1884,10 @@ export class AgentHubView extends ItemView {
       cardClasses.push("is-compact");
     }
     if (harnessClass) {
-      cardClasses.push(harnessClass);
+      cardClasses.push("has-harness", harnessClass);
+    }
+    if (task.priority !== "none") {
+      cardClasses.push(`is-priority-${task.priority}`);
     }
 
     const card = listEl.createEl("article", {
@@ -1937,18 +2115,41 @@ export class AgentHubView extends ItemView {
     component: Component,
   ): void {
     const itemWrapper = listEl.createDiv({ attr: { role: "listitem" } });
+    const harnessClass = getHarnessStyleClass(output.harness);
     const row = itemWrapper.createEl("button", {
-      cls: "vault-agent-hub__output-row",
+      cls: harnessClass
+        ? `vault-agent-hub__output-row has-harness ${harnessClass}`
+        : "vault-agent-hub__output-row",
       attr: {
         type: "button",
         "aria-label": `Open output note ${output.title}`,
       },
     });
 
+    const topRow = row.createDiv({ cls: "vault-agent-hub__output-top" });
+    const docIcon = topRow.createSpan({
+      cls: "vault-agent-hub__output-doc-icon",
+      attr: { "aria-hidden": "true" },
+    });
+    setIcon(docIcon, "file-text");
+    topRow.createSpan({
+      cls: "vault-agent-hub__output-time-pill",
+      text: formatRelativeTime(output.mtimeMs),
+    });
+
     row.createSpan({
       cls: "vault-agent-hub__output-title",
       text: output.title,
+      attr: { title: output.title },
     });
+
+    if (output.summary) {
+      row.createSpan({
+        cls: "vault-agent-hub__output-summary",
+        text: output.summary,
+        attr: { title: output.summary },
+      });
+    }
 
     const meta = row.createDiv({ cls: "vault-agent-hub__output-meta" });
     const displayOwner = output.harnessLabel || output.agent;
@@ -1961,16 +2162,17 @@ export class AgentHubView extends ItemView {
         text: output.model,
       });
     }
-    meta.createSpan({ text: formatRelativeTime(output.mtimeMs) });
     if (output.folder) {
-      meta.createSpan({ text: output.folder });
-    }
-
-    if (output.summary) {
-      row.createSpan({
-        cls: "vault-agent-hub__output-summary",
-        text: output.summary,
+      const folderPill = meta.createSpan({
+        cls: "vault-agent-hub__output-folder-pill",
+        attr: { title: output.folder },
       });
+      const folderIcon = folderPill.createSpan({
+        cls: "vault-agent-hub__folder-chip-icon",
+        attr: { "aria-hidden": "true" },
+      });
+      setIcon(folderIcon, "folder");
+      folderPill.createSpan({ text: getShortFolderLabel(output.folder) });
     }
 
     component.registerDomEvent(row, "click", () => {

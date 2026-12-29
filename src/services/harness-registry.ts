@@ -93,10 +93,64 @@ export function findHarnessProfile(
   return null;
 }
 
+function stripTagPrefix(rawTag: string): string {
+  let index = 0;
+  while (index < rawTag.length && rawTag.charAt(index) === "#") {
+    index += 1;
+  }
+  return rawTag.slice(index).trim();
+}
+
+export function resolveHarnessFromTags(
+  tags: readonly string[],
+  harnesses: readonly HarnessProfile[] = DEFAULT_HARNESSES,
+): ResolvedHarness {
+  for (const rawTag of tags) {
+    const cleaned = stripTagPrefix(rawTag);
+    if (!cleaned) {
+      continue;
+    }
+    const directMatch = findHarnessProfile(cleaned, harnesses);
+    if (directMatch) {
+      return {
+        id: directMatch.id,
+        label: directMatch.name,
+        profile: directMatch,
+      };
+    }
+
+    const lowered = cleaned.toLowerCase();
+    if (lowered.startsWith("harness/")) {
+      const subToken = cleaned.slice("harness/".length).trim();
+      const nestedMatch = findHarnessProfile(subToken, harnesses);
+      if (nestedMatch) {
+        return {
+          id: nestedMatch.id,
+          label: nestedMatch.name,
+          profile: nestedMatch,
+        };
+      }
+    } else if (lowered.startsWith("agent/")) {
+      const subToken = cleaned.slice("agent/".length).trim();
+      const nestedMatch = findHarnessProfile(subToken, harnesses);
+      if (nestedMatch) {
+        return {
+          id: nestedMatch.id,
+          label: nestedMatch.name,
+          profile: nestedMatch,
+        };
+      }
+    }
+  }
+
+  return { id: "", label: "", profile: null };
+}
+
 export function resolveHarness(
   rawHarness: string,
   rawAgent: string,
   harnesses: readonly HarnessProfile[] = DEFAULT_HARNESSES,
+  tags: readonly string[] = [],
 ): ResolvedHarness {
   const trimmedHarness = rawHarness.trim();
   const trimmedAgent = rawAgent.trim();
@@ -124,6 +178,10 @@ export function resolveHarness(
       label: trimmedAgent,
       profile: null,
     };
+  }
+
+  if (tags.length > 0) {
+    return resolveHarnessFromTags(tags, harnesses);
   }
 
   return { id: "", label: "", profile: null };

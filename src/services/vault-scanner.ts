@@ -19,7 +19,10 @@ import {
   parseTags,
   statusCategoryToFrontmatterValue,
 } from "./frontmatter-parser";
-import { computeHarnessFleet } from "./harness-registry";
+import {
+  computeHarnessFleet,
+  resolveHarnessFromTags,
+} from "./harness-registry";
 import {
   sanitizeSafeVaultFolder,
   sanitizeTaskFileName,
@@ -448,7 +451,9 @@ export async function scanVaultBoard(
           inlineTags,
         );
         const hasStatus = hasFrontmatterStatus(frontmatter);
-        const noteHasAgent = hasNoteAgentSignal(frontmatter, noteTags);
+        const noteHasAgent =
+          hasNoteAgentSignal(frontmatter, noteTags) ||
+          resolveHarnessFromTags(noteTags, settings.harnesses).id.length > 0;
         let checkboxTasks: AgentTaskItem[] = [];
         let rawCheckboxCount = 0;
         if (
@@ -595,7 +600,9 @@ function collectVaultFolderObservations(app: App): FolderFileObservation[] {
     const inlineTags = cache?.tags ? cache.tags.map((entry) => entry.tag) : [];
     const tags = parseTags(frontmatter?.tags ?? frontmatter?.tag, inlineTags);
     const hasStatus = hasFrontmatterStatus(frontmatter);
-    const hasAgentSignal = hasNoteAgentSignal(frontmatter, tags);
+    const hasAgentSignal =
+      hasNoteAgentSignal(frontmatter, tags) ||
+      resolveHarnessFromTags(tags).id.length > 0;
     const title =
       extractStringField(frontmatter, ["title", "name"]) || file.basename;
     let checkboxCount = 0;

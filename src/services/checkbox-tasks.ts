@@ -1,5 +1,9 @@
 import { DEFAULT_HARNESSES } from "../settings/defaults";
-import { normalizeEffort, resolveHarness } from "./harness-registry";
+import {
+  normalizeEffort,
+  resolveHarness,
+  resolveHarnessFromTags,
+} from "./harness-registry";
 import {
   hasInlineAgentCheckboxSignal,
   hasNoteAgentSignal,
@@ -110,6 +114,7 @@ export function shouldIncludeCheckboxTask(
   fileTags: readonly string[],
   headingText: string,
   mode: CheckboxFilterMode,
+  harnesses: readonly HarnessProfile[] = DEFAULT_HARNESSES,
 ): boolean {
   if (mode === "all") {
     return true;
@@ -118,6 +123,22 @@ export function shouldIncludeCheckboxTask(
     return true;
   }
   if (hasNoteAgentSignal(fileFrontmatter, fileTags)) {
+    return true;
+  }
+  if (resolveHarnessFromTags(fileTags, harnesses).id.length > 0) {
+    return true;
+  }
+  const inlineTags: string[] = [];
+  INLINE_TAG_RE.lastIndex = 0;
+  let tagMatch = INLINE_TAG_RE.exec(lineText);
+  while (tagMatch !== null) {
+    inlineTags.push(tagMatch[1]);
+    tagMatch = INLINE_TAG_RE.exec(lineText);
+  }
+  if (
+    inlineTags.length > 0 &&
+    resolveHarnessFromTags(inlineTags, harnesses).id.length > 0
+  ) {
     return true;
   }
   return isAgentHeading(headingText);
@@ -157,6 +178,7 @@ export function parseCheckboxTaskLine(
       fileTags,
       headingText,
       filterMode,
+      harnesses,
     )
   ) {
     return null;
@@ -212,6 +234,7 @@ export function parseCheckboxTaskLine(
     rawHarnessTag || fallbackHarness,
     rawAgentTag || fallbackAgent,
     harnesses,
+    [...tags, ...fileTags],
   );
 
   const hasAgentSignal =

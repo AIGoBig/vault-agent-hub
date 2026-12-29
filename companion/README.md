@@ -11,23 +11,42 @@ This script is completely decoupled from the plugin bundle (`main.js` has zero N
 
 ## Usage
 
+One-shot sync:
+
 ```bash
 node companion/sync-orca-status.mjs \
   --vault "/path/to/your/vault" \
   --output "Agents/agent-status.json"
 ```
 
+Foreground watch mode (polls every 30 seconds and only writes atomically when `agents` content changes, preventing unnecessary Obsidian file-watcher churn):
+
+```bash
+node companion/sync-orca-status.mjs \
+  --vault "/path/to/your/vault" \
+  --output "Agents/agent-status.json" \
+  --watch 30
+```
+
 Optional flags:
 
 - `--bot <name>`: Filter `orca bot work list` and `orca bot item list` to a specific Orca bot. When omitted, the script discovers all local bots via `orca bot list --json` automatically.
-- `--include-completed`: Include historical completed worker entries in addition to active workers and open items.
+- `--limit <number>`: Maximum total entries written to `agents[]` (default: `12`). Active entries (`running`, `blocked`, `error`) are always prioritized ahead of `idle` entries.
+- `--watch <seconds>`: Stay in the foreground and poll every N seconds. Skips disk writes when `agents` content has not changed since the last write; handles `SIGINT`/`SIGTERM` gracefully.
+- `--include-completed`: Include historical completed worker entries in addition to active workers and open items. Historical `idle` entries are automatically deduplicated to at most 1 latest summary per bot.
 - `--include-remote`: Also query bots hosted on paired remote Orca servers.
 - `--dry-run`: Print the generated Schema v2 JSON to stdout without writing any file.
 - `--help`: Print usage details.
 
+## Smart Deduplication & Change Detection
+
+- **High-signal sorting**: Active states (`error`, `blocked`, `running`) are retained first, followed by deduplicated `idle` summaries sorted by most recent activity.
+- **Per-bot `idle` deduplication**: Even when `--include-completed` is enabled, each bot contributes at most 1 latest `idle` entry so historical runs never flood the live runtime strip.
+- **Zero-churn atomic writes**: Writes go to a sibling `.tmp` file before atomic rename, and disk writes are skipped when `agents` content (excluding top-level `updatedAt`) is unchanged.
+
 ## Scheduling (optional)
 
-You can run this script periodically with your preferred scheduler (such as `cron`, `launchd`, or an Orca Automation):
+Instead of `--watch`, you can also run one-shot syncs on a schedule with your preferred scheduler (such as `cron`, `launchd`, or an Orca Automation):
 
 ```bash
 */2 * * * * node /path/to/vault-agent-hub/companion/sync-orca-status.mjs --vault "/path/to/your/vault"

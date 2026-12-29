@@ -223,7 +223,8 @@ export function extractTaskFromMetadata(
     "assignee",
     "runner",
   ]);
-  const resolvedHarness = resolveHarness(rawHarness, agent, harnesses);
+  const tags = parseTags(frontmatter?.tags ?? frontmatter?.tag, inlineTags);
+  const resolvedHarness = resolveHarness(rawHarness, agent, harnesses, tags);
   const model = extractStringField(frontmatter, ["model"]);
   const effort = normalizeEffort(frontmatter?.effort);
   const priority = normalizePriority(frontmatter?.priority);
@@ -239,7 +240,6 @@ export function extractTaskFromMetadata(
     "description",
     "next_step",
   ]);
-  const tags = parseTags(frontmatter?.tags ?? frontmatter?.tag, inlineTags);
   const hasAgentSignal =
     hasNoteAgentSignal(frontmatter, tags) ||
     resolvedHarness.id.length > 0 ||
@@ -282,10 +282,10 @@ export function extractOutputFromMetadata(
     "source_agent",
     "owner",
   ]);
-  const resolvedHarness = resolveHarness(rawHarness, agent, harnesses);
+  const tags = parseTags(frontmatter?.tags ?? frontmatter?.tag, inlineTags);
+  const resolvedHarness = resolveHarness(rawHarness, agent, harnesses, tags);
   const model = extractStringField(frontmatter, ["model"]);
   const summary = extractStringField(frontmatter, ["summary", "description"]);
-  const tags = parseTags(frontmatter?.tags ?? frontmatter?.tag, inlineTags);
 
   return {
     path: file.path,
@@ -590,6 +590,48 @@ export function computeBoardCounts(
     todoAndReview: todo + review,
     done,
     recentOutputs,
+  };
+}
+
+export interface StatusDistributionSegment {
+  status: TaskStatusCategory;
+  label: string;
+  count: number;
+  percent: number;
+}
+
+export interface StatusDistributionSummary {
+  total: number;
+  donePercent: number;
+  segments: StatusDistributionSegment[];
+}
+
+export function computeStatusDistribution(
+  counts: Pick<BoardCounts, "done" | "inProgress" | "review" | "todo" | "blocked">,
+): StatusDistributionSummary {
+  const ordered: Array<{ status: TaskStatusCategory; count: number }> = [
+    { status: "done", count: Math.max(0, counts.done) },
+    { status: "in_progress", count: Math.max(0, counts.inProgress) },
+    { status: "review", count: Math.max(0, counts.review) },
+    { status: "todo", count: Math.max(0, counts.todo) },
+    { status: "blocked", count: Math.max(0, counts.blocked) },
+  ];
+
+  const total = ordered.reduce((sum, item) => sum + item.count, 0);
+  const segments: StatusDistributionSegment[] = ordered
+    .filter((item) => item.count > 0)
+    .map((item) => ({
+      status: item.status,
+      label: getStatusLabel(item.status),
+      count: item.count,
+      percent: total > 0 ? Math.round((item.count / total) * 100) : 0,
+    }));
+
+  const doneCount = Math.max(0, counts.done);
+  return {
+    total,
+    donePercent: total > 0 ? Math.round((doneCount / total) * 100) : 0,
+    segments,
   };
 }
 
