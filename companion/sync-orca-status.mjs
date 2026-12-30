@@ -15,7 +15,7 @@ import {
   renameSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, isAbsolute, resolve } from "node:path";
+import { basename, dirname, isAbsolute, resolve } from "node:path";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -1028,9 +1028,17 @@ async function main() {
   await tick();
 }
 
-if (
-  process.argv[1] &&
-  import.meta.url === pathToFileURL(resolve(process.argv[1])).href
-) {
+function isDirectCliExecution(argv1, moduleUrl) {
+  if (!argv1 || !moduleUrl) {
+    return false;
+  }
+  const resolvedPath = resolve(argv1);
+  return (
+    basename(resolvedPath) === "sync-orca-status.mjs" &&
+    moduleUrl === pathToFileURL(resolvedPath).href
+  );
+}
+
+if (isDirectCliExecution(process.argv[1], import.meta.url)) {
   void main();
 }
